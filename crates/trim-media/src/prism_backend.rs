@@ -11,6 +11,7 @@ use media_video::{
     scale_video_frame_pooled, yuv420p_to_rgba8_pooled, FramePool, PixelFormat, ScaleAlgorithm,
     VideoFramePool,
 };
+use trim_core::media::{MediaItem, MediaType as TrimMediaType};
 
 /// Shared bounded frame pool used by `prism_backend` decode/scale calls.
 fn shared_pool() -> &'static VideoFramePool {
@@ -73,6 +74,71 @@ pub fn probe_media_prism(path: impl AsRef<Path>) -> Result<Option<PrismProbeSumm
         audio_sample_rate: audio.and_then(|s| s.codec.audio.as_ref().map(|a| a.sample_rate)),
         audio_codec: audio.map(|s| s.codec.codec_id.name().to_owned()),
     }))
+}
+
+/// Builds a full [`MediaItem`] natively via **prisM. Engine** without spawning `ffprobe`.
+///
+/// Returns `None` when the container/codec is unsupported or key metadata is missing so
+/// `FFprobeAnalyzer` can fall back cleanly.
+pub fn analyze_with_prism(path: &Path) -> Option<MediaItem> {
+    let session = MediaSession::open_path_builtin(path).ok()?;
+    let info = session.media_info();
+    let video = info
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video);
+    let audio = info
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio);
+
+    if let Some(v) = video {
+        if !session.has_decoder(v.id) {
+            return None;
+        }
+    }
+    if video.is_none() && audio.is_none() {
+        return None;
+    }
+
+    let duration = info
+        .duration
+        .map(|d| d.as_secs_f64())
+        .filter(|&d| d > 0.0)?;
+    let mut item = MediaItem::new(path);
+    item.media_type = if video.is_some() {
+        TrimMediaType::Video
+    } else {
+        TrimMediaType::Audio
+    };
+    item.duration = duration;
+    item.file_size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+
+    if let Some(vs) = video {
+        if let Some(vp) = vs.codec.video.as_ref() {
+            item.width = vp.width;
+            item.height = vp.height;
+            if let Some(fps) = vp.frame_rate {
+                if fps.den > 0 {
+                    item.fps = f64::from(fps.num) / f64::from(fps.den);
+                }
+            }
+        }
+        item.video_codec = vs.codec.codec_id.name().to_owned();
+        if let Some(tc) = vs.start_timecode() {
+            item.timecode_start = Some(tc.to_owned());
+        }
+    }
+
+    if let Some(au) = audio {
+        item.audio_codec = au.codec.codec_id.name().to_owned();
+        if let Some(ap) = au.codec.audio.as_ref() {
+            item.audio_channels = u32::from(ap.channels);
+            item.audio_sample_rate = ap.sample_rate;
+        }
+    }
+
+    Some(item)
 }
 
 /// Decodes a single RGBA8 frame at `timestamp_secs` using **prisM. Engine**,

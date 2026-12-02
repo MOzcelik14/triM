@@ -28,6 +28,10 @@ impl FFprobeAnalyzer {
             return Err(ProbeError::FileNotFound(path.to_string_lossy().to_string()));
         }
 
+        if let Some(item) = crate::prism_backend::analyze_with_prism(path) {
+            return Ok(item);
+        }
+
         let mut cmd = crate::ffmpeg::ffprobe_cmd();
         cmd.args([
             "-v",
