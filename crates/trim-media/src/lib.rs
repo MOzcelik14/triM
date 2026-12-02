@@ -5,6 +5,7 @@ pub mod audio;
 pub mod dsp;
 pub mod ffmpeg;
 pub mod frame_pool;
+pub mod prism_backend;
 pub mod proxy;
 pub mod scene_detect;
 pub mod screen_record;

@@ -97,6 +97,13 @@ pub fn decode_frame_raw_sized<P: AsRef<Path>>(
     let p_str = file_path.as_ref().to_string_lossy().to_string();
     let tw = target_w.max(16);
     let th = target_h.max(16);
+    if let Ok(Some((w, h, bytes))) =
+        crate::prism_backend::decode_frame_prism(file_path.as_ref(), source_time, Some((tw, th)))
+    {
+        if let Some(img) = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(w, h, bytes) {
+            return Some(img);
+        }
+    }
     if let Some(hw) = crate::ffmpeg::probe_working_hwaccel().as_ffmpeg_flag() {
         if let Some(img) =
             decode_frame_raw_sized_with_hwaccel(&p_str, source_time, tw, th, Some(hw))

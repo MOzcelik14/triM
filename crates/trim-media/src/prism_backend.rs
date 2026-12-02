@@ -1,0 +1,189 @@
+//! Strangler-pattern adapter connecting `triM` to **prisM. Engine** for
+//! zero-FFmpeg container probing, frame-accurate seeking, and MP4 export.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use media_codecs::DecodedFrame;
+use media_core::{MediaError, MediaType, TimeBase, Timestamp};
+use media_engine::MediaSession;
+use media_video::{
+    scale_video_frame_pooled, yuv420p_to_rgba8_pooled, FramePool, PixelFormat, ScaleAlgorithm,
+    VideoFramePool,
+};
+
+/// Shared bounded frame pool used by `prism_backend` decode/scale calls.
+fn shared_pool() -> &'static VideoFramePool {
+    static POOL: OnceLock<VideoFramePool> = OnceLock::new();
+    POOL.get_or_init(|| VideoFramePool::new(8, 128 * 1024 * 1024))
+}
+
+/// Lightweight container/stream summary produced natively without spawning `ffprobe`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrismProbeSummary {
+    /// Container format name (e.g. `"mp4"`, `"matroska"`).
+    pub format_name: String,
+    /// Duration in seconds, if known.
+    pub duration_secs: Option<f64>,
+    /// Primary video stream width, if present.
+    pub width: Option<u32>,
+    /// Primary video stream height, if present.
+    pub height: Option<u32>,
+    /// Video codec name, if present.
+    pub video_codec: Option<String>,
+    /// Audio sample rate in Hz, if present.
+    pub audio_sample_rate: Option<u32>,
+    /// Audio codec name, if present.
+    pub audio_codec: Option<String>,
+}
+
+/// Probes `path` using **prisM. Engine** (`MP4`/`MOV`/`fMP4`/`MKV`/`WebM`).
+///
+/// Returns `Ok(None)` when the container or codec is unsupported so `triM`
+/// can fall back cleanly to `FFprobeAnalyzer`.
+pub fn probe_media_prism(path: impl AsRef<Path>) -> Result<Option<PrismProbeSummary>, String> {
+    let session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let info = session.media_info();
+    let video = info
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video);
+    let audio = info
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio);
+
+    if let Some(v) = video {
+        if !session.has_decoder(v.id) {
+            return Ok(None);
+        }
+    }
+
+    Ok(Some(PrismProbeSummary {
+        format_name: info.format_name.clone(),
+        duration_secs: info.duration.map(|d| d.as_secs_f64()),
+        width: video.and_then(|s| s.codec.video.as_ref().map(|v| v.width)),
+        height: video.and_then(|s| s.codec.video.as_ref().map(|v| v.height)),
+        video_codec: video.map(|s| s.codec.codec_id.name().to_owned()),
+        audio_sample_rate: audio.and_then(|s| s.codec.audio.as_ref().map(|a| a.sample_rate)),
+        audio_codec: audio.map(|s| s.codec.codec_id.name().to_owned()),
+    }))
+}
+
+/// Decodes a single RGBA8 frame at `timestamp_secs` using **prisM. Engine**,
+/// optionally scaling to `target_size`.
+///
+/// Returns `Ok(None)` on unsupported containers/codecs so `triM` falls back to FFmpeg.
+pub fn decode_frame_prism(
+    path: impl AsRef<Path>,
+    timestamp_secs: f64,
+    target_size: Option<(u32, u32)>,
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(video_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(video_stream.id) {
+        return Ok(None);
+    }
+
+    let target_us = (timestamp_secs.max(0.0) * 1_000_000.0).round() as i64;
+    let target_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
+        .rescale_to(video_stream.time_base)
+        .unwrap_or_else(|| Timestamp::new(0, video_stream.time_base));
+
+    let decoded = match session.seek_frame_accurate(video_stream.id, target_ts, None) {
+        Ok(Some((_, DecodedFrame::Video(vf)))) => vf,
+        Ok(Some(_)) | Ok(None) => return Ok(None),
+        Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
+            return Ok(None);
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let pool = shared_pool();
+    let rgba = if decoded.format == PixelFormat::Rgba8 {
+        decoded
+    } else {
+        yuv420p_to_rgba8_pooled(&decoded, pool).map_err(|e| e.to_string())?
+    };
+
+    let final_frame = match target_size {
+        Some((w, h)) if w > 0 && h > 0 && (w != rgba.width || h != rgba.height) => {
+            scale_video_frame_pooled(&rgba, w, h, ScaleAlgorithm::Bilinear, pool)
+                .map_err(|e| e.to_string())?
+        }
+        _ => rgba,
+    };
+
+    let out_w = final_frame.width;
+    let out_h = final_frame.height;
+    let bytes = final_frame
+        .buffer
+        .plane(0)
+        .map(|p| p.data().to_vec())
+        .ok_or_else(|| "missing RGBA plane".to_owned())?;
+    pool.release(final_frame);
+
+    Ok(Some((out_w, out_h, bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use media_core::{FrameInfo, TimeBase};
+    use media_engine::{ExportConfig, ExportSession};
+    use media_video::{PixelFormat, VideoFrame};
+
+    use super::{decode_frame_prism, probe_media_prism};
+
+    #[test]
+    fn prism_backend_probes_and_decodes_native_mp4() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mp4_path = dir.path().join("native_test.mp4");
+
+        let mut cfg = ExportConfig::new(32, 32, 30, 1);
+        cfg.video.qp = 0; // Lossless I_PCM
+        cfg.audio = None;
+        let mut session = ExportSession::create(&mp4_path, cfg).expect("create export");
+
+        let tb = TimeBase::new(1, 30).expect("tb");
+        for i in 0..3_i64 {
+            let mut info = FrameInfo::new(tb);
+            info.pts = Some(i);
+            info.duration = Some(1);
+            let vf = VideoFrame::allocate(32, 32, PixelFormat::Yuv420p, info).expect("vf");
+            session.push_video(&vf, None).expect("push");
+        }
+        session.finish(None).expect("finish");
+
+        let probe = probe_media_prism(&mp4_path)
+            .expect("probe")
+            .expect("supported mp4");
+        assert_eq!(probe.width, Some(32));
+        assert_eq!(probe.height, Some(32));
+        assert_eq!(probe.video_codec.as_deref(), Some("h264"));
+
+        let (w, h, rgba) = decode_frame_prism(&mp4_path, 0.0, Some((16, 16)))
+            .expect("decode")
+            .expect("frame");
+        assert_eq!((w, h), (16, 16));
+        assert_eq!(rgba.len(), 16 * 16 * 4);
+    }
+}
