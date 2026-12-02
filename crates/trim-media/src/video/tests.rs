@@ -5,26 +5,26 @@ use trim_core::media::MediaType;
 use trim_core::project::Project;
 
 fn generate_test_video(path: &std::path::Path, duration_secs: u32) {
-    let status = crate::ffmpeg::ffmpeg_cmd()
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            &format!("testsrc2=size=320x180:rate=30:duration={duration_secs}"),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(path)
-        .status()
-        .expect("spawn ffmpeg for test fixture");
-    assert!(status.success(), "ffmpeg test fixture generation failed");
+    let input = format!("testsrc2=size=320x180:rate=30:duration={duration_secs}");
+    let encode = |codec_args: &[&str]| {
+        crate::ffmpeg::ffmpeg_cmd()
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", &input])
+            .args(codec_args)
+            .arg(path)
+            .status()
+            .expect("spawn ffmpeg for test fixture")
+            .success()
+    };
+
+    let ok = encode(&[
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+    ]) || encode(&["-c:v", "mpeg4", "-pix_fmt", "yuv420p"]);
+    assert!(ok, "ffmpeg test fixture generation failed");
 }
 
 #[test]
