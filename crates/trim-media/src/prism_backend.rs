@@ -197,18 +197,30 @@ pub fn decode_frame_prism(
     };
 
     let pool = shared_pool();
-    let rgba = if decoded.format == PixelFormat::Rgba8 {
-        decoded
-    } else {
-        yuv420p_to_rgba8_pooled(&decoded, pool).map_err(|e| e.to_string())?
-    };
-
-    let final_frame = match target_size {
-        Some((w, h)) if w > 0 && h > 0 && (w != rgba.width || h != rgba.height) => {
-            scale_video_frame_pooled(&rgba, w, h, ScaleAlgorithm::Bilinear, pool)
-                .map_err(|e| e.to_string())?
+    // Scale in Yuv420p before converting to Rgba8 so color conversion runs on target_size (e.g. 9x fewer pixels for 1080p->360p).
+    let final_frame = if decoded.format == PixelFormat::Yuv420p {
+        let scaled_yuv = match target_size {
+            Some((w, h)) if w > 0 && h > 0 && (w != decoded.width || h != decoded.height) => {
+                let s = scale_video_frame_pooled(&decoded, w, h, ScaleAlgorithm::Bilinear, pool)
+                    .map_err(|e| e.to_string())?;
+                Some(s)
+            }
+            _ => None,
+        };
+        let src_yuv = scaled_yuv.as_ref().unwrap_or(&decoded);
+        let rgba = yuv420p_to_rgba8_pooled(src_yuv, pool).map_err(|e| e.to_string())?;
+        if let Some(s) = scaled_yuv {
+            pool.release(s);
         }
-        _ => rgba,
+        rgba
+    } else {
+        match target_size {
+            Some((w, h)) if w > 0 && h > 0 && (w != decoded.width || h != decoded.height) => {
+                scale_video_frame_pooled(&decoded, w, h, ScaleAlgorithm::Bilinear, pool)
+                    .map_err(|e| e.to_string())?
+            }
+            _ => decoded,
+        }
     };
 
     let out_w = final_frame.width;
@@ -276,12 +288,9 @@ pub fn stream_forward_prism(
         if stop_flag.load(Ordering::Acquire) {
             break;
         }
-        let rgba = match session.next_video_frame_rgba_pooled(pool) {
-            Ok((sid, vf)) if sid == video_stream.id => vf,
-            Ok((_, vf)) => {
-                pool.release(vf);
-                continue;
-            }
+        let decoded = match session.next_frame() {
+            Ok((sid, DecodedFrame::Video(vf))) if sid == video_stream.id => vf,
+            Ok(_) => continue,
             Err(MediaError::EndOfStream) => break,
             Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
                 return Ok(false);
@@ -289,32 +298,53 @@ pub fn stream_forward_prism(
             Err(err) => return Err(err.to_string()),
         };
 
-        let pts_secs = rgba
+        let pts_secs = decoded
             .info
             .pts
             .and_then(|v| {
-                Timestamp::new(v, rgba.info.time_base)
+                Timestamp::new(v, decoded.info.time_base)
                     .rescale_to(TimeBase::MICROSECONDS)
                     .map(|us| (us.value as f64) / 1_000_000.0)
             })
             .unwrap_or(0.0);
 
         if pts_secs + 0.02 < source_start_time {
-            pool.release(rgba);
             continue;
         }
 
-        let final_frame = if target_w > 0
-            && target_h > 0
-            && (rgba.width != target_w || rgba.height != target_h)
-        {
-            let scaled =
-                scale_video_frame_pooled(&rgba, target_w, target_h, ScaleAlgorithm::Bilinear, pool)
-                    .map_err(|e| e.to_string())?;
-            pool.release(rgba);
-            scaled
-        } else {
+        // Scale in Yuv420p before RGBA conversion so color conversion runs on target resolution.
+        let final_frame = if decoded.format == PixelFormat::Yuv420p {
+            let scaled_yuv = if target_w > 0
+                && target_h > 0
+                && (decoded.width != target_w || decoded.height != target_h)
+            {
+                Some(
+                    scale_video_frame_pooled(
+                        &decoded,
+                        target_w,
+                        target_h,
+                        ScaleAlgorithm::Bilinear,
+                        pool,
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+            let src_yuv = scaled_yuv.as_ref().unwrap_or(&decoded);
+            let rgba = yuv420p_to_rgba8_pooled(src_yuv, pool).map_err(|e| e.to_string())?;
+            if let Some(s) = scaled_yuv {
+                pool.release(s);
+            }
             rgba
+        } else if target_w > 0
+            && target_h > 0
+            && (decoded.width != target_w || decoded.height != target_h)
+        {
+            scale_video_frame_pooled(&decoded, target_w, target_h, ScaleAlgorithm::Bilinear, pool)
+                .map_err(|e| e.to_string())?
+        } else {
+            decoded
         };
 
         let w = final_frame.width;
