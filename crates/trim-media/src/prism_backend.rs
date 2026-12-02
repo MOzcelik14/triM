@@ -288,8 +288,8 @@ pub fn stream_forward_prism(
         if stop_flag.load(Ordering::Acquire) {
             break;
         }
-        let decoded = match session.next_frame() {
-            Ok((sid, DecodedFrame::Video(vf))) if sid == video_stream.id => vf,
+        let decoded = match session.next_frame_for_stream(video_stream.id) {
+            Ok(DecodedFrame::Video(vf)) => vf,
             Ok(_) => continue,
             Err(MediaError::EndOfStream) => break,
             Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
