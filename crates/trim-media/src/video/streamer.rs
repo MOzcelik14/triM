@@ -268,14 +268,30 @@ impl PlaybackStreamer {
         let thread_path = path_str.clone();
         let thread_fps = if fps > 1.0 { fps } else { 30.0 };
         let pool = self.frame_pool.clone();
+        let is_seek_stream = clip_id == "seek_stream";
 
         let handle = std::thread::spawn(move || {
             let vf_str = format!(
                 "fps=fps={thread_fps:.3},scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black"
             );
 
-            if !reverse {
+            if !reverse && !is_seek_stream {
+                if matches!(
+                    crate::prism_backend::stream_forward_prism(
+                        &thread_path,
+                        source_start_time,
+                        tw,
+                        th,
+                        &stop_clone,
+                        &tx,
+                    ),
+                    Ok(true)
+                ) {
+                    return;
+                }
                 // Forward streaming: continuous single FFmpeg process (hwaccel with software fallback)
+            }
+            if !reverse {
                 let hw_flag = crate::ffmpeg::probe_working_hwaccel().as_ffmpeg_flag();
                 for hw_opt in if hw_flag.is_some() {
                     [hw_flag, None]

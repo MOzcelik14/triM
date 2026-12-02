@@ -2,7 +2,11 @@
 //! zero-FFmpeg container probing, frame-accurate seeking, and MP4 export.
 
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, OnceLock};
+
+use image::RgbaImage;
 
 use media_codecs::DecodedFrame;
 use media_core::{MediaError, MediaType, TimeBase, Timestamp};
@@ -138,6 +142,14 @@ pub fn analyze_with_prism(path: &Path) -> Option<MediaItem> {
         }
     }
 
+    log::info!(
+        "prisM. Engine: probed {} ({}x{}, video={:?}, audio={:?})",
+        path.display(),
+        item.width,
+        item.height,
+        item.video_codec,
+        item.audio_codec
+    );
     Some(item)
 }
 
@@ -208,7 +220,120 @@ pub fn decode_frame_prism(
         .ok_or_else(|| "missing RGBA plane".to_owned())?;
     pool.release(final_frame);
 
+    log::debug!("prisM. Engine: decoded frame at {timestamp_secs:.3}s ({out_w}x{out_h})");
     Ok(Some((out_w, out_h, bytes)))
+}
+
+/// Streams continuous forward RGBA8 frames from `path` starting at `source_start_time`
+/// into `tx` using **prisM. Engine** (`MediaSession::next_video_frame_rgba_pooled`).
+///
+/// Returns `Ok(true)` when streaming ran to EOF or `stop_flag`, or `Ok(false)` when
+/// the container/codec is unsupported so `PlaybackStreamer` can fall back to FFmpeg.
+pub fn stream_forward_prism(
+    path: &str,
+    source_start_time: f64,
+    target_w: u32,
+    target_h: u32,
+    stop_flag: &AtomicBool,
+    tx: &SyncSender<(f64, Arc<RgbaImage>)>,
+) -> Result<bool, String> {
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(false),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(video_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video)
+        .cloned()
+    else {
+        return Ok(false);
+    };
+
+    if !session.has_decoder(video_stream.id) {
+        return Ok(false);
+    }
+
+    log::info!(
+        "prisM. Engine: streaming forward playback for {path} from {source_start_time:.3}s ({target_w}x{target_h})"
+    );
+
+    if source_start_time > 0.05 {
+        let target_us = (source_start_time * 1_000_000.0).round() as i64;
+        let target_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
+            .rescale_to(video_stream.time_base)
+            .unwrap_or_else(|| Timestamp::new(0, video_stream.time_base));
+        if session.seek_keyframe(video_stream.id, target_ts).is_err() {
+            return Ok(false);
+        }
+    }
+
+    let pool = shared_pool();
+    loop {
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        let rgba = match session.next_video_frame_rgba_pooled(pool) {
+            Ok((sid, vf)) if sid == video_stream.id => vf,
+            Ok((_, vf)) => {
+                pool.release(vf);
+                continue;
+            }
+            Err(MediaError::EndOfStream) => break,
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
+                return Ok(false);
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+
+        let pts_secs = rgba
+            .info
+            .pts
+            .and_then(|v| {
+                Timestamp::new(v, rgba.info.time_base)
+                    .rescale_to(TimeBase::MICROSECONDS)
+                    .map(|us| (us.value as f64) / 1_000_000.0)
+            })
+            .unwrap_or(0.0);
+
+        if pts_secs + 0.02 < source_start_time {
+            pool.release(rgba);
+            continue;
+        }
+
+        let final_frame = if target_w > 0
+            && target_h > 0
+            && (rgba.width != target_w || rgba.height != target_h)
+        {
+            let scaled =
+                scale_video_frame_pooled(&rgba, target_w, target_h, ScaleAlgorithm::Bilinear, pool)
+                    .map_err(|e| e.to_string())?;
+            pool.release(rgba);
+            scaled
+        } else {
+            rgba
+        };
+
+        let w = final_frame.width;
+        let h = final_frame.height;
+        let bytes = final_frame
+            .buffer
+            .plane(0)
+            .map(|p| p.data().to_vec())
+            .ok_or_else(|| "missing RGBA plane".to_owned())?;
+        pool.release(final_frame);
+
+        if let Some(img) = RgbaImage::from_raw(w, h, bytes) {
+            if tx.send((pts_secs, Arc::new(img))).is_err() {
+                break;
+            }
+        }
+    }
+
+    Ok(true)
 }
 
 #[cfg(test)]
