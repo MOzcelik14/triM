@@ -114,6 +114,25 @@ impl ExportRunner {
         }
 
         thread::spawn(move || {
+            match crate::prism_export::try_export_mp4_prism(
+                &project,
+                &preset,
+                &output_path,
+                range,
+                &job_cancel,
+                &tx,
+            ) {
+                Ok(true) => {
+                    let _ = tx.send(ExportMessage::Finished(Ok(output_path)));
+                    return;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    let _ = tx.send(ExportMessage::Finished(Err(err)));
+                    return;
+                }
+            }
+
             let prepared = match TimelineExporter::build_export_pipeline_prepared(
                 &project,
                 &preset,

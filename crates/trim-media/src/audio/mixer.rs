@@ -971,6 +971,14 @@ fn decode_audio_chunk_to_pcm(
     if path_str.is_empty() || duration_secs <= 0.0 {
         return None;
     }
+    if let Ok(Some(pcm)) = crate::prism_backend::extract_audio_stereo_pcm_prism(
+        path,
+        SAMPLE_RATE,
+        Some(start_secs),
+        Some(duration_secs),
+    ) {
+        return Some(pcm);
+    }
     let mut cmd = crate::ffmpeg::ffmpeg_cmd();
     cmd.args([
         "-v",
@@ -1029,6 +1037,12 @@ pub(super) fn decode_audio_to_pcm(path: &Path) -> Option<Vec<[i16; 2]>> {
     let path_str = path.to_str().unwrap_or("");
     if path_str.is_empty() {
         return None;
+    }
+
+    if let Ok(Some(pcm)) =
+        crate::prism_backend::extract_audio_stereo_pcm_prism(path, SAMPLE_RATE, None, None)
+    {
+        return Some(pcm);
     }
 
     // 1. Check if the file has an MP4/MOV raw PCM atom (such as Sony XAVC S `ipcm` / `lpcm` / `twos` / `in24`)

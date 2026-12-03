@@ -471,11 +471,9 @@ impl TrimApp {
             app.dialogs.recovery_dialog.prompt(rec_path);
         }
 
-        // Check FFmpeg & FFprobe media engine availability
-        let ffmpeg_ok = trim_media::is_ffmpeg_available() && trim_media::is_ffprobe_available();
-        if !ffmpeg_ok {
-            log::warn!("FFmpeg or FFprobe binaries not detected at startup!");
-            app.dialogs.ffmpeg_missing_alert = true;
+        // Log optional FFmpeg availability quietly in the background; prisM. Engine powers core workflows.
+        if !(trim_media::is_ffmpeg_available() && trim_media::is_ffprobe_available()) {
+            log::debug!("FFmpeg/FFprobe not detected; running natively on prisM. Engine.");
         }
 
         app

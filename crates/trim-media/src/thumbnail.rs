@@ -193,6 +193,15 @@ fn generate_filmstrip_disk(cache_dir: &Path, item: &MediaItem) -> Option<PathBuf
 
     let _ = fs::create_dir_all(cache_dir);
     let dur = item.duration.max(0.8);
+
+    if let Ok(Some(strip)) =
+        crate::prism_backend::decode_filmstrip_prism(src, dur, FILMSTRIP_TILE_COUNT, 160, 90)
+    {
+        if strip.save(&target).is_ok() && target.is_file() {
+            return Some(target);
+        }
+    }
+
     let fps_val = ((FILMSTRIP_TILE_COUNT as f64 + 0.4) / dur).clamp(0.02, 30.0);
     let vf = format!(
         "fps=fps={:.4},scale=160:90:force_original_aspect_ratio=increase,crop=160:90,tile={}x1",
@@ -265,6 +274,30 @@ fn generate_thumbnail_disk(cache_dir: &Path, item: &MediaItem) -> Option<PathBuf
         }
         MediaType::Video => {
             let seek_time = (item.duration * 0.1).clamp(0.0, 1.0);
+            let target_w = 240_u32;
+            let target_h = if item.width > 0 && item.height > 0 {
+                let h = ((item.height as f64 / item.width as f64) * target_w as f64)
+                    .round()
+                    .max(2.0) as u32;
+                (h & !1).max(2)
+            } else {
+                136
+            };
+            if let Ok(Some((w, h, rgba))) =
+                crate::prism_backend::decode_frame_prism(src, seek_time, Some((target_w, target_h)))
+            {
+                if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
+                    if image::DynamicImage::ImageRgba8(img)
+                        .to_rgb8()
+                        .save(&target)
+                        .is_ok()
+                        && target.is_file()
+                    {
+                        return Some(target);
+                    }
+                }
+            }
+
             let mut cmd = crate::ffmpeg::ffmpeg_cmd();
             cmd.args([
                 "-v",

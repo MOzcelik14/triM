@@ -4,6 +4,7 @@ pub mod edl;
 pub mod fcpxml;
 pub mod filtergraph;
 pub mod presets;
+pub mod prism_export;
 pub mod queue;
 pub mod runner;
 

@@ -19,6 +19,10 @@ pub fn generate_proxy_cancellable<P: AsRef<Path>, Q: AsRef<Path>>(
     let src = source_path.as_ref();
     let out = output_path.as_ref();
 
+    if crate::prism_backend::generate_proxy_prism(src, out, cancel)? {
+        return Ok(());
+    }
+
     if let Some(parent) = out.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

@@ -97,6 +97,13 @@ pub fn decode_frame_raw_sized<P: AsRef<Path>>(
     let p_str = file_path.as_ref().to_string_lossy().to_string();
     let tw = target_w.max(16);
     let th = target_h.max(16);
+    if let Ok(Some((w, h, bytes))) =
+        crate::prism_backend::decode_frame_prism(file_path.as_ref(), source_time, Some((tw, th)))
+    {
+        if let Some(img) = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(w, h, bytes) {
+            return Some(img);
+        }
+    }
     if let Some(hw) = crate::ffmpeg::probe_working_hwaccel().as_ffmpeg_flag() {
         if let Some(img) =
             decode_frame_raw_sized_with_hwaccel(&p_str, source_time, tw, th, Some(hw))
@@ -261,6 +268,7 @@ impl PlaybackStreamer {
         let thread_path = path_str.clone();
         let thread_fps = if fps > 1.0 { fps } else { 30.0 };
         let pool = self.frame_pool.clone();
+        let _is_seek_stream = clip_id == "seek_stream";
 
         let handle = std::thread::spawn(move || {
             let vf_str = format!(
@@ -268,7 +276,35 @@ impl PlaybackStreamer {
             );
 
             if !reverse {
+                if matches!(
+                    crate::prism_backend::stream_forward_prism(
+                        &thread_path,
+                        source_start_time,
+                        tw,
+                        th,
+                        &stop_clone,
+                        &tx,
+                    ),
+                    Ok(true)
+                ) {
+                    return;
+                }
                 // Forward streaming: continuous single FFmpeg process (hwaccel with software fallback)
+            } else if matches!(
+                crate::prism_backend::stream_reverse_prism(
+                    &thread_path,
+                    source_in,
+                    source_start_time,
+                    tw,
+                    th,
+                    &stop_clone,
+                    &tx,
+                ),
+                Ok(true)
+            ) {
+                return;
+            }
+            if !reverse {
                 let hw_flag = crate::ffmpeg::probe_working_hwaccel().as_ffmpeg_flag();
                 for hw_opt in if hw_flag.is_some() {
                     [hw_flag, None]
@@ -718,10 +754,12 @@ impl PersistentSeekDecoder {
             && time >= self.last_requested_time
             && (time - self.last_requested_time) <= 1.5
         {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(60);
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_millis(if cfg!(debug_assertions) { 250 } else { 80 });
+            let match_tol = tol + 0.002;
             while std::time::Instant::now() < deadline {
                 if let Some((pts, frame)) = self.streamer.get_frame_for_time_with_pts(time) {
-                    if (pts - time).abs() <= tol || pts >= time - tol {
+                    if (pts - time).abs() <= match_tol || pts >= time - match_tol {
                         self.last_requested_time = time;
                         self.push_recent(pts, frame.clone());
                         return Some(frame);

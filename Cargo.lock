@@ -2004,6 +2004,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-audio"
+version = "0.1.0"
+dependencies = [
+ "media-core",
+]
+
+[[package]]
+name = "media-codecs"
+version = "0.1.0"
+dependencies = [
+ "media-audio",
+ "media-core",
+ "media-io",
+ "media-video",
+]
+
+[[package]]
+name = "media-container"
+version = "0.1.0"
+dependencies = [
+ "media-core",
+ "media-io",
+]
+
+[[package]]
+name = "media-core"
+version = "0.1.0"
+
+[[package]]
+name = "media-engine"
+version = "0.1.0"
+dependencies = [
+ "media-audio",
+ "media-codecs",
+ "media-container",
+ "media-core",
+ "media-io",
+ "media-video",
+]
+
+[[package]]
+name = "media-io"
+version = "0.1.0"
+dependencies = [
+ "media-core",
+]
+
+[[package]]
+name = "media-video"
+version = "0.1.0"
+dependencies = [
+ "media-core",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3492,6 +3547,10 @@ name = "trim-export"
 version = "2026.11.3"
 dependencies = [
  "log",
+ "media-codecs",
+ "media-core",
+ "media-engine",
+ "media-video",
  "serde",
  "serde_json",
  "tempfile",
@@ -3507,6 +3566,11 @@ version = "2026.11.3"
 dependencies = [
  "image",
  "log",
+ "media-audio",
+ "media-codecs",
+ "media-core",
+ "media-engine",
+ "media-video",
  "serde",
  "serde_json",
  "tempfile",

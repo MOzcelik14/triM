@@ -1264,8 +1264,8 @@ impl TrimApp {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(match self.lang() {
-                                Language::Turkish => "FFmpeg veya FFprobe Bulunamadı!",
-                                Language::English => "FFmpeg or FFprobe Not Detected!",
+                                Language::Turkish => "İsteğe Bağlı FFmpeg / FFprobe Bulunamadı",
+                                Language::English => "Optional FFmpeg / FFprobe Not Detected",
                             })
                             .font(egui::FontId::proportional(15.0))
                             .strong()
@@ -1278,15 +1278,15 @@ impl TrimApp {
                         #[cfg(target_os = "windows")]
                         {
                             match self.lang() {
-                                Language::Turkish => "triM. video çözümleme, oynatma, dalga formu çıkarma ve dışa aktarma için FFmpeg ve FFprobe motoruna ihtiyaç duyar.\n\nNasıl çözebilirsiniz:\n1. Windows installer ile kurun (install.ps1 otomatik FFmpeg kurar)\n2. PowerShell'de şunu çalıştırın: winget install Gyan.FFmpeg\n3. Ya da ffmpeg.exe ve ffprobe.exe dosyalarını trim.exe yanına kopyalayın.",
-                                Language::English => "triM. requires FFmpeg and FFprobe binaries for video decoding, preview playback, waveform extraction, and exporting.\n\nHow to resolve:\n1. Run install.ps1 (automatically bundles and configures FFmpeg)\n2. Run in PowerShell: winget install Gyan.FFmpeg\n3. Or place ffmpeg.exe & ffprobe.exe next to trim.exe.",
+                                Language::Turkish => "Temel MP4/MKV (H.264/AAC) oynatma, önizleme, dalga formu, proxy ve basit dışa aktarım yerleşik prisM. Engine ile FFmpeg olmadan çalışır.\n\nHEVC/VP9/AV1/ProRes kodekleri ve çoklu katmanlı gelişmiş dışa aktarım için FFmpeg ekleyebilirsiniz:\n1. Windows installer ile kurun (install.ps1)\n2. PowerShell'de: winget install Gyan.FFmpeg\n3. Ya da ffmpeg.exe ve ffprobe.exe dosyalarını trim.exe yanına kopyalayın.",
+                                Language::English => "Core MP4/MKV (H.264/AAC) playback, thumbnails, waveforms, proxies, and simple MP4 export run natively on prisM. Engine without FFmpeg.\n\nTo enable extra codecs (HEVC/VP9/AV1/ProRes) and complex multi-track filtergraph exports:\n1. Run install.ps1\n2. Run in PowerShell: winget install Gyan.FFmpeg\n3. Or place ffmpeg.exe & ffprobe.exe next to trim.exe.",
                             }
                         }
                         #[cfg(not(target_os = "windows"))]
                         {
                             match self.lang() {
-                                Language::Turkish => "triM. video çözümleme, oynatma, dalga formu çıkarma ve dışa aktarma için FFmpeg ve FFprobe motoruna ihtiyaç duyar.\n\nNasıl çözebilirsiniz:\n1. Paket yöneticisinden kurun: sudo apt install ffmpeg (veya pacman -S ffmpeg / dnf install ffmpeg)\n2. Ya da install.sh betiğini çalıştırın\n3. Ya da ffmpeg ve ffprobe ikili dosyalarını PATH'e veya trim ikilisinin yanına ekleyin.",
-                                Language::English => "triM. requires FFmpeg and FFprobe binaries for video decoding, preview playback, waveform extraction, and exporting.\n\nHow to resolve:\n1. Install via package manager: sudo apt install ffmpeg (or pacman -S ffmpeg / dnf install ffmpeg)\n2. Or run install.sh\n3. Or place ffmpeg & ffprobe binaries in PATH or next to the trim executable.",
+                                Language::Turkish => "Temel MP4/MKV (H.264/AAC) oynatma, önizleme, dalga formu, proxy ve basit dışa aktarım yerleşik prisM. Engine ile FFmpeg olmadan çalışır.\n\nHEVC/VP9/AV1/ProRes kodekleri ve çoklu katmanlı gelişmiş dışa aktarım için FFmpeg ekleyebilirsiniz:\n1. Paket yöneticisinden kurun: sudo apt install ffmpeg (veya pacman -S ffmpeg / dnf install ffmpeg)\n2. Ya da install.sh betiğini çalıştırın\n3. Ya da ffmpeg ve ffprobe ikili dosyalarını PATH'e veya trim ikilisinin yanına ekleyin.",
+                                Language::English => "Core MP4/MKV (H.264/AAC) playback, thumbnails, waveforms, proxies, and simple MP4 export run natively on prisM. Engine without FFmpeg.\n\nTo enable extra codecs (HEVC/VP9/AV1/ProRes) and complex multi-track filtergraph exports:\n1. Install via package manager: sudo apt install ffmpeg (or pacman -S ffmpeg / dnf install ffmpeg)\n2. Or run install.sh\n3. Or place ffmpeg & ffprobe binaries in PATH or next to the trim executable.",
                             }
                         }
                     };
