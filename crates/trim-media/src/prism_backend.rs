@@ -591,10 +591,10 @@ pub fn decode_filmstrip_prism(
         let mut scale_h = (src_h as f64 * scale).ceil().max(tile_h as f64) as u32;
         // Keep YUV420p dimensions even when possible.
         if decoded.format == PixelFormat::Yuv420p {
-            if scale_w % 2 != 0 {
+            if !scale_w.is_multiple_of(2) {
                 scale_w += 1;
             }
-            if scale_h % 2 != 0 {
+            if !scale_h.is_multiple_of(2) {
                 scale_h += 1;
             }
         }
@@ -893,7 +893,7 @@ pub fn generate_proxy_prism(src: &Path, out: &Path, cancel: &AtomicBool) -> Resu
     let (fps_num, fps_den) = vp
         .frame_rate
         .filter(|r| r.num > 0 && r.den > 0)
-        .map(|r| (r.num as u32, r.den as u32))
+        .map(|r| (r.num, r.den))
         .unwrap_or((30, 1));
 
     let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);

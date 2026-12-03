@@ -170,9 +170,9 @@ fn apply_audio_gain(af: AudioFrame, gain: f64) -> Result<AudioFrame, String> {
     .map_err(|e| e.to_string())?;
     let g = gain as f32;
     for plane in converted.buffer.planes_mut() {
-        for chunk in plane.chunks_exact_mut(4) {
-            let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) * g;
-            chunk.copy_from_slice(&s.to_le_bytes());
+        for chunk in plane.as_chunks_mut::<4>().0 {
+            let s = f32::from_le_bytes(*chunk) * g;
+            *chunk = s.to_le_bytes();
         }
     }
     Ok(converted)
@@ -325,7 +325,7 @@ pub fn try_export_mp4_prism(
             let (fn_n, fn_d) = vp
                 .frame_rate
                 .filter(|r| r.num > 0 && r.den > 0)
-                .map(|r| (r.num as u32, r.den as u32))
+                .map(|r| (r.num, r.den))
                 .unwrap_or((30, 1));
             first_dims = Some((vp.width, vp.height, fn_n, fn_d));
         }
@@ -665,11 +665,13 @@ mod tests {
         project.media_pool.insert("m_b".to_string(), media_b);
         project.timeline.tracks.push(track);
 
-        let mut preset = ExportPreset::default();
-        preset.width = Some(32);
-        preset.height = Some(32);
-        preset.fps = Some(30.0);
-        preset.loudness_norm = LoudnessNorm::Off;
+        let preset = ExportPreset {
+            width: Some(32),
+            height: Some(32),
+            fps: Some(30.0),
+            loudness_norm: LoudnessNorm::Off,
+            ..Default::default()
+        };
 
         let cancel = AtomicBool::new(false);
         let (tx, _rx) = channel();

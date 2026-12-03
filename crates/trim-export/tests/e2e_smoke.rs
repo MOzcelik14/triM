@@ -11,9 +11,7 @@ fn write_native_solid_mp4(
     h: u32,
     fps: u32,
     frames: i64,
-    y: u8,
-    u: u8,
-    v: u8,
+    yuv: [u8; 3],
 ) {
     let mut cfg = ExportConfig::new(w, h, fps, 1);
     cfg.video.qp = 20;
@@ -26,9 +24,9 @@ fn write_native_solid_mp4(
         info.duration = Some(1);
         let mut vf = VideoFrame::allocate(w, h, PixelFormat::Yuv420p, info).expect("vf");
         let planes = vf.buffer.planes_mut();
-        planes[0].data_mut().fill(y);
-        planes[1].data_mut().fill(u);
-        planes[2].data_mut().fill(v);
+        planes[0].data_mut().fill(yuv[0]);
+        planes[1].data_mut().fill(yuv[1]);
+        planes[2].data_mut().fill(yuv[2]);
         session.push_video(&vf, None).expect("push");
     }
     session.finish(None).expect("finish");
@@ -73,8 +71,8 @@ fn test_headless_e2e_two_clips_transition_and_audio_smoke() {
     let a1_path = tmp.path().join("tone.wav");
     let out_path = tmp.path().join("e2e_smoke_out.mp4");
 
-    write_native_solid_mp4(&v1_path, 320, 180, 25, 30, 81, 90, 240);
-    write_native_solid_mp4(&v2_path, 320, 180, 25, 30, 41, 240, 110);
+    write_native_solid_mp4(&v1_path, 320, 180, 25, 30, [81, 90, 240]);
+    write_native_solid_mp4(&v2_path, 320, 180, 25, 30, [41, 240, 110]);
     write_native_sine_wav(&a1_path, 48_000, 2.0);
 
     let mut project = Project::default();
