@@ -249,6 +249,19 @@ fn generate_thumbnail_disk(cache_dir: &Path, item: &MediaItem) -> Option<PathBuf
 
     match item.media_type {
         MediaType::Image => {
+            if let Ok(img) = image::open(src) {
+                let (w, h) = (img.width().max(1), img.height().max(1));
+                let target_w = 240_u32;
+                let target_h = ((f64::from(h) / f64::from(w)) * f64::from(target_w))
+                    .round()
+                    .max(1.0) as u32;
+                let resized =
+                    img.resize_exact(target_w, target_h, image::imageops::FilterType::Triangle);
+                if resized.to_rgb8().save(&target).is_ok() && target.is_file() {
+                    return Some(target);
+                }
+            }
+
             let mut cmd = crate::ffmpeg::ffmpeg_cmd();
             cmd.args([
                 "-v",
