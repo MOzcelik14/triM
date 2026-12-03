@@ -1,40 +1,33 @@
+use media_core::{FrameInfo, TimeBase};
+use media_engine::{ExportConfig, ExportSession};
+use media_video::{PixelFormat, VideoFrame};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use trim_media::ffmpeg::{ffmpeg_cmd, is_ffmpeg_available};
 use trim_media::video::{AsyncFrameDecoder, PersistentSeekDecoder};
 
 fn generate_synthetic_mp4(out_path: &Path, duration_secs: u32) {
-    let status = ffmpeg_cmd()
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            &format!("testsrc2=size=320x180:rate=30:duration={duration_secs}"),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(out_path)
-        .status()
-        .expect("spawn ffmpeg for synthetic fixture");
-    assert!(
-        status.success(),
-        "ffmpeg synthetic fixture generation failed"
-    );
+    let mut cfg = ExportConfig::new(32, 32, 30, 1);
+    cfg.video.qp = 20;
+    cfg.video.keyframe_interval = 30;
+    cfg.audio = None;
+    let mut session = ExportSession::create(out_path, cfg).expect("create native test mp4");
+    let tb = TimeBase::new(1, 30).expect("tb");
+    let total_frames = i64::from(duration_secs) * 30;
+    for i in 0..total_frames {
+        let mut info = FrameInfo::new(tb);
+        info.pts = Some(i);
+        info.duration = Some(1);
+        let mut vf = VideoFrame::allocate(32, 32, PixelFormat::Yuv420p, info).expect("vf");
+        if let Some(y_plane) = vf.buffer.planes_mut().get_mut(0) {
+            y_plane.data_mut().fill(((i * 7) & 0xFF) as u8);
+        }
+        session.push_video(&vf, None).expect("push frame");
+    }
+    session.finish(None).expect("finish native test mp4");
 }
 
 #[test]
 fn test_persistent_seek_decoder_lifecycle_and_scrubbing() {
-    if !is_ffmpeg_available() {
-        return;
-    }
-
     let dir = tempfile::tempdir().expect("tempdir");
     let clip_path = dir.path().join("synthetic_seek.mp4");
     generate_synthetic_mp4(&clip_path, 6);
@@ -79,10 +72,6 @@ fn test_persistent_seek_decoder_lifecycle_and_scrubbing() {
 
 #[test]
 fn test_async_frame_decoder_with_persistent_worker() {
-    if !is_ffmpeg_available() {
-        return;
-    }
-
     let dir = tempfile::tempdir().expect("tempdir");
     let clip_path = dir.path().join("synthetic_async_seek.mp4");
     generate_synthetic_mp4(&clip_path, 6);
