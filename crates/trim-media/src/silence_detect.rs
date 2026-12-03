@@ -20,6 +20,17 @@ pub fn detect_silence_regions(
     let noise = noise_db.clamp(-90.0, -10.0);
     let min_dur = min_duration.clamp(0.1, 10.0);
 
+    if let Ok(Some(silences)) = crate::prism_backend::detect_silence_regions_prism(
+        media_path, source_in, source_out, noise, min_dur,
+    ) {
+        log::info!(
+            "prisM. Engine: detected {} silent regions in {}",
+            silences.len(),
+            media_path.display()
+        );
+        return Ok(silences);
+    }
+
     let mut cmd = ffmpeg_cmd();
     cmd.args(["-hide_banner", "-nostats", "-protocol_whitelist", "file"])
         .arg("-ss")

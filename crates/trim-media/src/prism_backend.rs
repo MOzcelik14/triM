@@ -1001,6 +1001,260 @@ pub fn generate_proxy_prism(src: &Path, out: &Path, cancel: &AtomicBool) -> Resu
     Ok(true)
 }
 
+/// Detects scene cut timestamps (in source seconds) within `[source_in, source_out]`
+/// using **prisM. Engine** by measuring normalized frame-to-frame luma MAD.
+///
+/// Returns `Ok(None)` on unsupported containers/codecs so `scene_detect.rs` falls back to FFmpeg.
+pub fn detect_scene_changes_prism(
+    path: impl AsRef<Path>,
+    source_in: f64,
+    source_out: f64,
+    threshold: f32,
+) -> Result<Option<Vec<f64>>, String> {
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(video_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(video_stream.id) {
+        return Ok(None);
+    }
+
+    let start_s = source_in.max(0.0);
+    if start_s > 0.05 {
+        let target_us = (start_s * 1_000_000.0).round() as i64;
+        let seek_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
+            .rescale_to(video_stream.time_base)
+            .unwrap_or_else(|| Timestamp::new(0, video_stream.time_base));
+        if session.seek_keyframe(video_stream.id, seek_ts).is_err() {
+            return Ok(None);
+        }
+    }
+
+    let thresh = f64::from(threshold.clamp(0.1, 1.0));
+    let mut prev_luma: Option<(u32, u32, Vec<u8>)> = None;
+    let mut cuts = Vec::new();
+    let mut decoded_any = false;
+
+    loop {
+        match session.next_frame_for_stream(video_stream.id) {
+            Ok(DecodedFrame::Video(vf)) => {
+                let pts_secs = vf
+                    .info
+                    .pts
+                    .and_then(|v| {
+                        Timestamp::new(v, vf.info.time_base)
+                            .rescale_to(TimeBase::MICROSECONDS)
+                            .map(|us| us.value as f64 / 1_000_000.0)
+                    })
+                    .unwrap_or(0.0);
+
+                if pts_secs + 0.001 < start_s {
+                    continue;
+                }
+                if source_out > start_s && pts_secs > source_out {
+                    break;
+                }
+
+                let Some(y_plane) = vf.buffer.plane(0) else {
+                    continue;
+                };
+                let w = vf.width as usize;
+                let h = vf.height as usize;
+                let stride = y_plane.stride();
+                let data = y_plane.data();
+
+                // Subsample 4x4 grid for fast, resolution-independent MAD scene scoring.
+                let mut curr_sub = Vec::with_capacity((w / 4 + 1) * (h / 4 + 1));
+                for y in (0..h).step_by(4) {
+                    let row = &data[y * stride..];
+                    for x in (0..w).step_by(4) {
+                        if x < row.len() {
+                            curr_sub.push(row[x]);
+                        }
+                    }
+                }
+
+                if let Some((pw, ph, ref prev)) = prev_luma {
+                    if pw == vf.width
+                        && ph == vf.height
+                        && prev.len() == curr_sub.len()
+                        && !prev.is_empty()
+                    {
+                        let sad: u64 = prev
+                            .iter()
+                            .zip(curr_sub.iter())
+                            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+                            .sum();
+                        let score = (sad as f64) / (prev.len() as f64 * 255.0);
+                        if score > thresh && (pts_secs - start_s) > 0.1 {
+                            cuts.push(pts_secs);
+                        }
+                    }
+                }
+
+                prev_luma = Some((vf.width, vf.height, curr_sub));
+                decoded_any = true;
+            }
+            Ok(_) => {}
+            Err(MediaError::EndOfStream) => break,
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_))
+                if !decoded_any =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+
+    cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 0.25);
+    Ok(Some(cuts))
+}
+
+/// Detects silent regions `(silence_start, silence_end)` in source seconds within
+/// `[source_in, source_out]` using **prisM. Engine**.
+///
+/// Returns `Ok(None)` on unsupported containers/codecs or missing audio so
+/// `silence_detect.rs` falls back cleanly to FFmpeg.
+pub fn detect_silence_regions_prism(
+    path: impl AsRef<Path>,
+    source_in: f64,
+    source_out: f64,
+    noise_db: f32,
+    min_duration: f64,
+) -> Result<Option<Vec<(f64, f64)>>, String> {
+    const ANALYSIS_RATE: u32 = 16_000;
+    const WINDOW_SAMPLES: usize = 320; // 20 ms at 16 kHz
+
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(audio_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(audio_stream.id) {
+        return Ok(None);
+    }
+
+    let start_s = source_in.max(0.0);
+    if start_s > 0.05 {
+        let target_us = (start_s * 1_000_000.0).round() as i64;
+        let seek_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
+            .rescale_to(audio_stream.time_base)
+            .unwrap_or_else(|| Timestamp::new(0, audio_stream.time_base));
+        if session.seek_keyframe(audio_stream.id, seek_ts).is_err() {
+            return Ok(None);
+        }
+    }
+
+    let noise_lin = 10_f64.powf(f64::from(noise_db.clamp(-90.0, -10.0)) / 20.0);
+    let min_dur = min_duration.clamp(0.1, 10.0);
+
+    let mut silences = Vec::new();
+    let mut silence_start: Option<f64> = None;
+    let mut win_sq_sum = 0.0_f64;
+    let mut win_count = 0_usize;
+    let mut curr_time = start_s;
+    let mut decoded_any = false;
+    let win_dt = WINDOW_SAMPLES as f64 / f64::from(ANALYSIS_RATE);
+
+    loop {
+        match session.next_frame_for_stream(audio_stream.id) {
+            Ok(DecodedFrame::Audio(af)) => {
+                let pts_secs = af
+                    .info
+                    .pts
+                    .and_then(|v| {
+                        Timestamp::new(v, af.info.time_base)
+                            .rescale_to(TimeBase::MICROSECONDS)
+                            .map(|us| us.value as f64 / 1_000_000.0)
+                    })
+                    .unwrap_or(curr_time);
+
+                if pts_secs + 0.05 < start_s {
+                    continue;
+                }
+                if source_out > start_s && pts_secs > source_out {
+                    break;
+                }
+
+                let converted = convert_audio_frame(
+                    &af,
+                    ANALYSIS_RATE,
+                    ChannelLayout::Mono,
+                    SampleFormat::I16,
+                    SampleLayout::Interleaved,
+                )
+                .map_err(|e| e.to_string())?;
+
+                if let Some(plane) = converted.buffer.plane(0) {
+                    let (chunks, _) = plane.as_chunks::<2>();
+                    for c in chunks {
+                        let s = f64::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0;
+                        win_sq_sum += s * s;
+                        win_count += 1;
+                        if win_count == WINDOW_SAMPLES {
+                            let rms = (win_sq_sum / WINDOW_SAMPLES as f64).sqrt();
+                            let win_end = curr_time + win_dt;
+                            if rms < noise_lin {
+                                if silence_start.is_none() {
+                                    silence_start = Some(curr_time);
+                                }
+                            } else if let Some(s_start) = silence_start.take() {
+                                if curr_time - s_start >= min_dur {
+                                    silences.push((s_start, curr_time));
+                                }
+                            }
+                            curr_time = win_end;
+                            win_sq_sum = 0.0;
+                            win_count = 0;
+                        }
+                    }
+                }
+                decoded_any = true;
+            }
+            Ok(_) => {}
+            Err(MediaError::EndOfStream) => break,
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_))
+                if !decoded_any =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+
+    if let Some(s_start) = silence_start.take() {
+        if curr_time - s_start >= min_dur {
+            silences.push((s_start, curr_time));
+        }
+    }
+
+    Ok(Some(silences))
+}
+
 #[cfg(test)]
 mod tests {
     use media_core::{FrameInfo, TimeBase};

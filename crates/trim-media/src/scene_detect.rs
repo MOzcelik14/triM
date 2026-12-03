@@ -15,6 +15,17 @@ pub fn detect_scene_changes(
     }
 
     let thresh = threshold.clamp(0.1, 1.0);
+    if let Ok(Some(cuts)) =
+        crate::prism_backend::detect_scene_changes_prism(video_path, source_in, source_out, thresh)
+    {
+        log::info!(
+            "prisM. Engine: detected {} scene changes in {}",
+            cuts.len(),
+            video_path.display()
+        );
+        return Ok(cuts);
+    }
+
     let mut cmd = ffmpeg_cmd();
     cmd.args(["-hide_banner", "-nostats", "-protocol_whitelist", "file"])
         .arg("-ss")
