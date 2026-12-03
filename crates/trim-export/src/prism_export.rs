@@ -435,7 +435,7 @@ pub fn try_export_mp4_prism(
             }
 
             match session.next_frame() {
-                Ok((sid, DecodedFrame::Video(mut vf))) if sid == video_stream.id => {
+                Ok((sid, DecodedFrame::Video(vf))) if sid == video_stream.id => {
                     let pts_secs = vf
                         .info
                         .pts
