@@ -26,6 +26,7 @@ allow = [
     "Unicode-3.0",
     "OFL-1.1",
     "BSL-1.0",
+    "MPL-2.0",
 ]
 exceptions = [
     # Ubuntu Font License (bundled by egui/epaint_default_fonts)
@@ -41,3 +42,4 @@ wildcards = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/MOzcelik14/prisM-Engine.git"]
