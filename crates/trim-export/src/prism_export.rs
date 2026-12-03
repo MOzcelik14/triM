@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
+use media_audio::{convert_audio_frame, AudioFrame, SampleFormat, SampleLayout};
 use media_codecs::DecodedFrame;
 use media_core::{MediaError, MediaType, TimeBase, Timestamp};
 use media_engine::{CancellationToken, ExportConfig, ExportSession, MediaSession};
@@ -31,19 +32,86 @@ fn export_pool() -> &'static VideoFramePool {
 fn is_plain_clip(clip: &Clip) -> bool {
     !clip.reverse
         && (clip.speed - 1.0).abs() < 1e-4
-        && clip.fade_in == 0.0
-        && clip.fade_out == 0.0
         && clip.transition_in.is_none()
         && clip.transition_out.is_none()
-        && clip.brightness == 0.0
-        && (clip.contrast - 1.0).abs() < 1e-4
         && (clip.saturation - 1.0).abs() < 1e-4
         && (clip.gamma - 1.0).abs() < 1e-4
         && clip.temperature == 0.0
         && clip.tint == 0.0
         && clip.custom_lut_path.is_none()
-        && !clip.muted
-        && (clip.volume - 1.0).abs() < 1e-4
+        && clip.text_overlay.is_none()
+        && clip.keyframes.is_empty()
+}
+
+fn compute_fade_factor(rel_secs: f64, clip_dur: f64, fade_in: f64, fade_out: f64) -> f64 {
+    let mut f = 1.0_f64;
+    if fade_in > 1e-4 && rel_secs < fade_in {
+        f *= (rel_secs / fade_in).clamp(0.0, 1.0);
+    }
+    if fade_out > 1e-4 {
+        let rem = clip_dur - rel_secs;
+        if rem < fade_out {
+            f *= (rem / fade_out).clamp(0.0, 1.0);
+        }
+    }
+    f
+}
+
+fn apply_video_fade_and_color(
+    vf: &mut media_video::VideoFrame,
+    fade_factor: f64,
+    brightness: f64,
+    contrast: f64,
+) {
+    let needs_luma =
+        fade_factor < 0.999 || brightness.abs() > 1e-4 || (contrast - 1.0).abs() > 1e-4;
+    let needs_chroma = fade_factor < 0.999;
+    if !needs_luma && !needs_chroma {
+        return;
+    }
+
+    let planes = vf.buffer.planes_mut();
+    if needs_luma {
+        if let Some(y_plane) = planes.get_mut(0) {
+            let b_off = brightness * 255.0;
+            for px in y_plane.data_mut() {
+                let v = ((f64::from(*px) - 16.0) * contrast + 16.0 + b_off) * fade_factor;
+                *px = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    if needs_chroma {
+        for plane_idx in 1..=2 {
+            if let Some(c_plane) = planes.get_mut(plane_idx) {
+                for px in c_plane.data_mut() {
+                    let v = 128.0 + (f64::from(*px) - 128.0) * fade_factor;
+                    *px = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+fn apply_audio_gain(af: AudioFrame, gain: f64) -> Result<AudioFrame, String> {
+    if (gain - 1.0).abs() <= 1e-4 {
+        return Ok(af);
+    }
+    let mut converted = convert_audio_frame(
+        &af,
+        af.sample_rate,
+        af.channel_layout,
+        SampleFormat::F32,
+        SampleLayout::Planar,
+    )
+    .map_err(|e| e.to_string())?;
+    let g = gain as f32;
+    for plane in converted.buffer.planes_mut() {
+        for chunk in plane.chunks_exact_mut(4) {
+            let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) * g;
+            chunk.copy_from_slice(&s.to_le_bytes());
+        }
+    }
+    Ok(converted)
 }
 
 struct ClipExportPlan {
@@ -51,6 +119,13 @@ struct ClipExportPlan {
     tl_start: f64,
     source_start: f64,
     source_end: f64,
+    clip_dur: f64,
+    fade_in: f64,
+    fade_out: f64,
+    brightness: f64,
+    contrast: f64,
+    volume: f64,
+    muted: bool,
 }
 
 /// Attempts a native **prisM. Engine** MP4 export for plain single-clip or
@@ -126,6 +201,13 @@ pub fn try_export_mp4_prism(
             tl_start,
             source_start,
             source_end: source_start + export_dur,
+            clip_dur: export_dur,
+            fade_in: clip.fade_in.max(0.0),
+            fade_out: clip.fade_out.max(0.0),
+            brightness: clip.brightness,
+            contrast: clip.contrast,
+            volume: clip.volume.max(0.0),
+            muted: clip.muted,
         });
     }
 
@@ -289,7 +371,21 @@ pub fn try_export_mp4_prism(
                         return Ok(false);
                     }
 
-                    let tl_pts_secs = (clip_tl_offset + (pts_secs - plan.source_start)).max(0.0);
+                    let rel_clip_secs = (pts_secs - plan.source_start).max(0.0);
+                    let fade_factor = compute_fade_factor(
+                        rel_clip_secs,
+                        plan.clip_dur,
+                        plan.fade_in,
+                        plan.fade_out,
+                    );
+                    apply_video_fade_and_color(
+                        &mut vf,
+                        fade_factor,
+                        plan.brightness,
+                        plan.contrast,
+                    );
+
+                    let tl_pts_secs = (clip_tl_offset + rel_clip_secs).max(0.0);
                     let mut v_pts =
                         (tl_pts_secs * f64::from(fps_num) / f64::from(fps_den)).round() as i64;
                     if let Some(prev) = last_video_pts {
@@ -324,7 +420,7 @@ pub fn try_export_mp4_prism(
                     let pct = ((tl_pts_secs / total_export_dur) * 100.0).clamp(0.0, 99.0) as f32;
                     let _ = tx.send(ExportMessage::Progress(pct));
                 }
-                Ok((sid, DecodedFrame::Audio(mut af))) if audio_id == Some(sid) => {
+                Ok((sid, DecodedFrame::Audio(af))) if audio_id == Some(sid) => {
                     let pts_secs = af
                         .info
                         .pts
@@ -340,7 +436,21 @@ pub fn try_export_mp4_prism(
                     if pts_secs > plan.source_end {
                         continue;
                     }
-                    let tl_pts_secs = (clip_tl_offset + (pts_secs - plan.source_start)).max(0.0);
+                    let rel_clip_secs = (pts_secs - plan.source_start).max(0.0);
+                    let fade_factor = compute_fade_factor(
+                        rel_clip_secs,
+                        plan.clip_dur,
+                        plan.fade_in,
+                        plan.fade_out,
+                    );
+                    let audio_gain = if plan.muted {
+                        0.0
+                    } else {
+                        plan.volume * fade_factor
+                    };
+                    let mut af = apply_audio_gain(af, audio_gain)?;
+
+                    let tl_pts_secs = (clip_tl_offset + rel_clip_secs).max(0.0);
                     let mut a_pts = (tl_pts_secs * 48_000.0).round() as i64;
                     if let Some(prev) = last_audio_pts {
                         if a_pts <= prev {
@@ -445,6 +555,9 @@ mod tests {
         c1.source_in = 0.0;
         let mut c2 = Clip::new("m_b", 0.1, 0.2);
         c2.source_in = 0.0;
+        c2.fade_out = 0.05;
+        c2.brightness = 0.1;
+        c2.volume = 0.8;
         track.clips.push(c1);
         track.clips.push(c2);
 
