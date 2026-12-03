@@ -562,6 +562,122 @@ pub fn extract_audio_pcm_prism(
     }
 }
 
+/// Decodes stereo `s16le` (`[i16; 2]`) PCM samples at `target_sample_rate` from `path`
+/// using **prisM. Engine**, optionally windowed to `[start_secs, start_secs + duration_secs]`.
+///
+/// Returns `Ok(None)` when the container/codec is unsupported or has no audio stream so
+/// `audio/mixer.rs` can fall back cleanly to FFmpeg.
+pub fn extract_audio_stereo_pcm_prism(
+    path: impl AsRef<Path>,
+    target_sample_rate: u32,
+    start_secs: Option<f64>,
+    duration_secs: Option<f64>,
+) -> Result<Option<Vec<[i16; 2]>>, String> {
+    const MAX_PCM_SAMPLES: usize = 128 * 1024 * 1024; // 512 MiB of [i16; 2]
+
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(audio_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(audio_stream.id) {
+        return Ok(None);
+    }
+
+    let start_s = start_secs.unwrap_or(0.0).max(0.0);
+    if start_s > 0.05 {
+        let target_us = (start_s * 1_000_000.0).round() as i64;
+        let seek_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
+            .rescale_to(audio_stream.time_base)
+            .unwrap_or_else(|| Timestamp::new(0, audio_stream.time_base));
+        if session.seek_keyframe(audio_stream.id, seek_ts).is_err() {
+            return Ok(None);
+        }
+    }
+
+    let max_samples = match duration_secs {
+        Some(d) if d > 0.0 => {
+            ((d * f64::from(target_sample_rate.max(1))).ceil() as usize).min(MAX_PCM_SAMPLES)
+        }
+        _ => MAX_PCM_SAMPLES,
+    };
+    let end_s = duration_secs.map(|d| start_s + d.max(0.0));
+
+    let mut samples: Vec<[i16; 2]> = Vec::new();
+    loop {
+        if samples.len() >= max_samples {
+            break;
+        }
+        match session.next_frame_for_stream(audio_stream.id) {
+            Ok(DecodedFrame::Audio(af)) => {
+                let pts_secs = af
+                    .info
+                    .pts
+                    .and_then(|p| {
+                        Timestamp::new(p, af.info.time_base)
+                            .rescale_to(TimeBase::MICROSECONDS)
+                            .map(|t| t.value as f64 / 1_000_000.0)
+                    })
+                    .unwrap_or(0.0);
+                if start_s > 0.0 && pts_secs + 0.05 < start_s {
+                    continue;
+                }
+                if let Some(es) = end_s {
+                    if pts_secs > es + 0.05 {
+                        break;
+                    }
+                }
+
+                let converted = convert_audio_frame(
+                    &af,
+                    target_sample_rate.max(1),
+                    ChannelLayout::Stereo,
+                    SampleFormat::I16,
+                    SampleLayout::Interleaved,
+                )
+                .map_err(|e| e.to_string())?;
+                if let Some(plane) = converted.buffer.plane(0) {
+                    let (chunks, _) = plane.as_chunks::<4>();
+                    let remaining = max_samples - samples.len();
+                    let take = chunks.len().min(remaining);
+                    samples.reserve(take);
+                    for c in &chunks[..take] {
+                        samples.push([
+                            i16::from_le_bytes([c[0], c[1]]),
+                            i16::from_le_bytes([c[2], c[3]]),
+                        ]);
+                    }
+                }
+            }
+            Ok(DecodedFrame::Video(_)) => {}
+            Err(MediaError::EndOfStream) => break,
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_))
+                if samples.is_empty() =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+
+    if samples.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(samples))
+    }
+}
+
 /// Generates a standardized 720p H.264/AAC MP4 proxy file using **prisM. Engine**.
 ///
 /// Returns `Ok(true)` when proxy generation succeeded, `Ok(false)` when the source
