@@ -14,6 +14,7 @@ log = { workspace = true }
 uuid = { workspace = true }
 tempfile = { workspace = true }
 media-core = { path = "../../../prisM. Engine/crates/media-core" }
+media-audio = { path = "../../../prisM. Engine/crates/media-audio" }
 media-video = { path = "../../../prisM. Engine/crates/media-video" }
 media-codecs = { path = "../../../prisM. Engine/crates/media-codecs" }
 media-engine = { path = "../../../prisM. Engine/crates/media-engine" }
