@@ -367,6 +367,168 @@ pub fn stream_forward_prism(
     Ok(true)
 }
 
+/// Streams reverse playback in 2.0s chunks from `source_start_time` down to `source_in`
+/// using **prisM. Engine**, reversing each chunk in memory before pushing to `tx`.
+///
+/// Returns `Ok(true)` when streaming ran to `source_in` or `stop_flag`, or `Ok(false)`
+/// when the container/codec is unsupported so `PlaybackStreamer` falls back to FFmpeg.
+pub fn stream_reverse_prism(
+    path: &str,
+    source_in: f64,
+    source_start_time: f64,
+    target_w: u32,
+    target_h: u32,
+    stop_flag: &AtomicBool,
+    tx: &SyncSender<(f64, Arc<RgbaImage>)>,
+) -> Result<bool, String> {
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(false),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(video_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video)
+        .cloned()
+    else {
+        return Ok(false);
+    };
+
+    if !session.has_decoder(video_stream.id) {
+        return Ok(false);
+    }
+
+    log::info!(
+        "prisM. Engine: streaming reverse playback for {path} from {source_start_time:.3}s down to {source_in:.3}s ({target_w}x{target_h})"
+    );
+
+    let chunk_dur = 2.0;
+    let mut curr_end = source_start_time;
+    let pool = shared_pool();
+    let mut sent_any = false;
+
+    while !stop_flag.load(Ordering::Acquire) && curr_end > source_in + 0.005 {
+        let curr_start = (curr_end - chunk_dur).max(source_in);
+        if curr_end - curr_start <= 0.001 {
+            break;
+        }
+
+        let target_us = (curr_start.max(0.0) * 1_000_000.0).round() as i64;
+        let target_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
+            .rescale_to(video_stream.time_base)
+            .unwrap_or_else(|| Timestamp::new(0, video_stream.time_base));
+        if session.seek_keyframe(video_stream.id, target_ts).is_err() {
+            return if sent_any { Ok(true) } else { Ok(false) };
+        }
+
+        let mut chunk_frames: Vec<(f64, Arc<RgbaImage>)> = Vec::new();
+        loop {
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            let decoded = match session.next_frame_for_stream(video_stream.id) {
+                Ok(DecodedFrame::Video(vf)) => vf,
+                Ok(_) => continue,
+                Err(MediaError::EndOfStream) => break,
+                Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_))
+                    if !sent_any && chunk_frames.is_empty() =>
+                {
+                    return Ok(false);
+                }
+                Err(err) => return Err(err.to_string()),
+            };
+
+            let pts_secs = decoded
+                .info
+                .pts
+                .and_then(|v| {
+                    Timestamp::new(v, decoded.info.time_base)
+                        .rescale_to(TimeBase::MICROSECONDS)
+                        .map(|us| (us.value as f64) / 1_000_000.0)
+                })
+                .unwrap_or(0.0);
+
+            if pts_secs + 0.02 < curr_start {
+                continue;
+            }
+            if pts_secs > curr_end + 0.001 {
+                break;
+            }
+
+            let final_frame = if decoded.format == PixelFormat::Yuv420p {
+                let scaled_yuv = if target_w > 0
+                    && target_h > 0
+                    && (decoded.width != target_w || decoded.height != target_h)
+                {
+                    Some(
+                        scale_video_frame_pooled(
+                            &decoded,
+                            target_w,
+                            target_h,
+                            ScaleAlgorithm::Bilinear,
+                            pool,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    )
+                } else {
+                    None
+                };
+                let src_yuv = scaled_yuv.as_ref().unwrap_or(&decoded);
+                let rgba = yuv420p_to_rgba8_pooled(src_yuv, pool).map_err(|e| e.to_string())?;
+                if let Some(s) = scaled_yuv {
+                    pool.release(s);
+                }
+                rgba
+            } else if target_w > 0
+                && target_h > 0
+                && (decoded.width != target_w || decoded.height != target_h)
+            {
+                scale_video_frame_pooled(
+                    &decoded,
+                    target_w,
+                    target_h,
+                    ScaleAlgorithm::Bilinear,
+                    pool,
+                )
+                .map_err(|e| e.to_string())?
+            } else {
+                decoded
+            };
+
+            let w = final_frame.width;
+            let h = final_frame.height;
+            let bytes = final_frame
+                .buffer
+                .plane(0)
+                .map(|p| p.data().to_vec())
+                .ok_or_else(|| "missing RGBA plane".to_owned())?;
+            pool.release(final_frame);
+
+            if let Some(img) = RgbaImage::from_raw(w, h, bytes) {
+                chunk_frames.push((pts_secs, Arc::new(img)));
+            }
+        }
+
+        chunk_frames.reverse();
+        for frame in chunk_frames {
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            if tx.send(frame).is_err() {
+                return Ok(true);
+            }
+            sent_any = true;
+        }
+
+        curr_end = curr_start;
+    }
+
+    Ok(true)
+}
+
 /// Decodes an 8-tile (or `tile_count`-tile) horizontal RGB filmstrip image from `path`
 /// using **prisM. Engine**, scaling and center-cropping each tile to `tile_w x tile_h`.
 ///
