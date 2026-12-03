@@ -1296,4 +1296,60 @@ mod tests {
         assert_eq!((w, h), (16, 16));
         assert_eq!(rgba.len(), 16 * 16 * 4);
     }
+
+    #[test]
+    fn prism_backend_ffmpeg_oracle_h264_aac_parity() {
+        if !crate::ffmpeg::is_ffmpeg_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mp4_path = dir.path().join("oracle_ntsc_h264_aac.mp4");
+        let out = crate::ffmpeg::ffmpeg_cmd()
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=30000/1001:duration=1.0",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=1.0",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "baseline",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+            ])
+            .arg(&mp4_path)
+            .output()
+            .expect("ffmpeg oracle fixture");
+        assert!(out.status.success(), "ffmpeg fixture failed");
+
+        let probe = probe_media_prism(&mp4_path)
+            .expect("probe")
+            .expect("supported");
+        assert_eq!(probe.width, Some(160));
+        assert_eq!(probe.height, Some(90));
+        assert_eq!(probe.video_codec.as_deref(), Some("h264"));
+        assert!(probe.audio_codec.is_some());
+
+        let (dw, dh, drgba) = decode_frame_prism(&mp4_path, 0.5, Some((160, 90)))
+            .expect("decode at 0.5s")
+            .expect("frame");
+        assert_eq!((dw, dh), (160, 90));
+        assert_eq!(drgba.len(), 160 * 90 * 4);
+
+        let pcm = super::extract_audio_stereo_pcm_prism(&mp4_path, 48_000, Some(0.0), Some(0.5))
+            .expect("extract audio")
+            .expect("pcm");
+        assert!(pcm.len() > 10_000, "expected ~24000 stereo frames");
+    }
 }
