@@ -471,11 +471,14 @@ impl TrimApp {
             app.dialogs.recovery_dialog.prompt(rec_path);
         }
 
-        // Check FFmpeg & FFprobe media engine availability
+        // Check optional FFmpeg & FFprobe availability (prisM. Engine handles core MP4/MKV H.264+AAC natively)
         let ffmpeg_ok = trim_media::is_ffmpeg_available() && trim_media::is_ffprobe_available();
         if !ffmpeg_ok {
-            log::warn!("FFmpeg or FFprobe binaries not detected at startup!");
-            app.dialogs.ffmpeg_missing_alert = true;
+            log::info!("FFmpeg/FFprobe not detected; core MP4/MKV H.264+AAC workflows will run natively on prisM. Engine.");
+            app.set_status(
+                "prisM. Engine hazır (gelişmiş efekt ve ek kodekler için FFmpeg isteğe bağlı)",
+                "prisM. Engine ready (FFmpeg optional for advanced effects and extra codecs)",
+            );
         }
 
         app

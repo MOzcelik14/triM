@@ -614,14 +614,14 @@ impl WelcomeDialog {
                                         let (ff_icon, ff_text, ff_col) = if ffmpeg_ok {
                                             (
                                                 "●",
-                                                "FFmpeg Motoru Hazır",
+                                                "prisM. Engine + FFmpeg Hazır",
                                                 Color32::from_rgb(0x52, 0xd8, 0x8a),
                                             )
                                         } else {
                                             (
                                                 "●",
-                                                "FFmpeg Eksik",
-                                                Color32::from_rgb(0xf8, 0x71, 0x71),
+                                                "prisM. Engine Hazır (FFmpeg İsteğe Bağlı)",
+                                                Color32::from_rgb(0xf5, 0x9e, 0x0b),
                                             )
                                         };
                                         ui.label(
