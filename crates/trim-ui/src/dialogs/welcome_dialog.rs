@@ -578,8 +578,6 @@ impl WelcomeDialog {
                             ui.add_space(8.0);
 
                             // Hardware & Encoder Diagnostic Summary Card
-                            let ffmpeg_ok = trim_media::is_ffmpeg_available()
-                                && trim_media::is_ffprobe_available();
                             let enc = trim_media::detect_available_encoders();
                             let mut hw_tags = Vec::new();
                             if enc.has_nvidia_nvenc() {
@@ -611,19 +609,11 @@ impl WelcomeDialog {
                                 .show(ui, |ui| {
                                     ui.set_min_width(right_w - 22.0);
                                     ui.horizontal(|ui| {
-                                        let (ff_icon, ff_text, ff_col) = if ffmpeg_ok {
-                                            (
-                                                "●",
-                                                "prisM. Engine + FFmpeg Hazır",
-                                                Color32::from_rgb(0x52, 0xd8, 0x8a),
-                                            )
-                                        } else {
-                                            (
-                                                "●",
-                                                "prisM. Engine Hazır (FFmpeg İsteğe Bağlı)",
-                                                Color32::from_rgb(0xf5, 0x9e, 0x0b),
-                                            )
-                                        };
+                                        let (ff_icon, ff_text, ff_col) = (
+                                            "●",
+                                            "prisM. Engine Hazır",
+                                            Color32::from_rgb(0x52, 0xd8, 0x8a),
+                                        );
                                         ui.label(
                                             RichText::new(format!("{ff_icon} {ff_text}"))
                                                 .size(10.5)
