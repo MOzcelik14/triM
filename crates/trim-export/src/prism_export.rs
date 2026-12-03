@@ -31,11 +31,9 @@ fn export_pool() -> &'static VideoFramePool {
 
 fn is_plain_clip(clip: &Clip) -> bool {
     !clip.reverse
-        && (clip.speed - 1.0).abs() < 1e-4
+        && clip.speed > 0.05
         && clip.transition_in.is_none()
         && clip.transition_out.is_none()
-        && clip.temperature == 0.0
-        && clip.tint == 0.0
         && clip.custom_lut_path.is_none()
         && clip.text_overlay.is_none()
         && clip.keyframes.is_empty()
@@ -55,6 +53,7 @@ fn compute_fade_factor(rel_secs: f64, clip_dur: f64, fade_in: f64, fade_out: f64
     f
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_video_fade_and_color(
     vf: &mut media_video::VideoFrame,
     fade_factor: f64,
@@ -62,6 +61,8 @@ fn apply_video_fade_and_color(
     contrast: f64,
     saturation: f64,
     gamma: f64,
+    temperature: f64,
+    tint: f64,
 ) {
     let has_gamma = (gamma - 1.0).abs() > 1e-4 && gamma > 0.01;
     let needs_luma = fade_factor < 0.999
@@ -69,7 +70,8 @@ fn apply_video_fade_and_color(
         || (contrast - 1.0).abs() > 1e-4
         || has_gamma;
     let chroma_scale = fade_factor * saturation.max(0.0);
-    let needs_chroma = (chroma_scale - 1.0).abs() > 1e-4;
+    let has_wb = temperature.abs() > 1e-4 || tint.abs() > 1e-4;
+    let needs_chroma = (chroma_scale - 1.0).abs() > 1e-4 || has_wb;
     if !needs_luma && !needs_chroma {
         return;
     }
@@ -90,15 +92,68 @@ fn apply_video_fade_and_color(
         }
     }
     if needs_chroma {
-        for plane_idx in 1..=2 {
+        let u_wb = -temperature * 20.0 - tint * 12.0;
+        let v_wb = temperature * 20.0 - tint * 12.0;
+        for (plane_idx, wb_off) in [(1_usize, u_wb), (2_usize, v_wb)] {
             if let Some(c_plane) = planes.get_mut(plane_idx) {
                 for px in c_plane.data_mut() {
-                    let v = 128.0 + (f64::from(*px) - 128.0) * chroma_scale;
+                    let v = 128.0 + (f64::from(*px) - 128.0 + wb_off) * chroma_scale;
                     *px = v.round().clamp(0.0, 255.0) as u8;
                 }
             }
         }
     }
+}
+
+fn crop_yuv420p_frame(
+    vf: media_video::VideoFrame,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+) -> Result<media_video::VideoFrame, String> {
+    if left <= 1e-4 && right <= 1e-4 && top <= 1e-4 && bottom <= 1e-4 {
+        return Ok(vf);
+    }
+    let w = vf.width;
+    let h = vf.height;
+    let x0 = (((f64::from(w) * f64::from(left.clamp(0.0, 0.9))).round() as u32) & !1)
+        .min(w.saturating_sub(2));
+    let x1 = (((f64::from(w) * (1.0 - f64::from(right.clamp(0.0, 0.9)))).round() as u32) & !1)
+        .max(x0 + 2)
+        .min(w);
+    let y0 = (((f64::from(h) * f64::from(top.clamp(0.0, 0.9))).round() as u32) & !1)
+        .min(h.saturating_sub(2));
+    let y1 = (((f64::from(h) * (1.0 - f64::from(bottom.clamp(0.0, 0.9)))).round() as u32) & !1)
+        .max(y0 + 2)
+        .min(h);
+    let cw = (x1 - x0).max(2);
+    let ch = (y1 - y0).max(2);
+    if cw == w && ch == h {
+        return Ok(vf);
+    }
+
+    let mut out = media_video::VideoFrame::allocate(cw, ch, PixelFormat::Yuv420p, vf.info)
+        .map_err(|e| e.to_string())?;
+    let src_planes = vf.buffer.planes();
+    let dst_planes = out.buffer.planes_mut();
+    for p_idx in 0..3 {
+        let div = if p_idx == 0 { 1 } else { 2 };
+        let sx = (x0 / div) as usize;
+        let sy = (y0 / div) as usize;
+        let row_w = (cw / div) as usize;
+        let row_h = (ch / div) as usize;
+        let s_stride = src_planes[p_idx].stride();
+        let d_stride = dst_planes[p_idx].stride();
+        let s_data = src_planes[p_idx].data();
+        let d_data = dst_planes[p_idx].data_mut();
+        for r in 0..row_h {
+            let s_off = (sy + r) * s_stride + sx;
+            let d_off = r * d_stride;
+            d_data[d_off..d_off + row_w].copy_from_slice(&s_data[s_off..s_off + row_w]);
+        }
+    }
+    Ok(out)
 }
 
 fn apply_audio_gain(af: AudioFrame, gain: f64) -> Result<AudioFrame, String> {
@@ -135,6 +190,13 @@ struct ClipExportPlan {
     contrast: f64,
     saturation: f64,
     gamma: f64,
+    temperature: f64,
+    tint: f64,
+    crop_left: f32,
+    crop_right: f32,
+    crop_top: f32,
+    crop_bottom: f32,
+    speed: f64,
     volume: f64,
     muted: bool,
 }
@@ -207,11 +269,12 @@ pub fn try_export_mp4_prism(
             }
             None => (clip.timeline_in, clip.source_in, clip_dur),
         };
+        let spd = clip.speed.max(0.05);
         plans.push(ClipExportPlan {
             file_path: media_item.file_path.clone(),
             tl_start,
             source_start,
-            source_end: source_start + export_dur,
+            source_end: source_start + export_dur * spd,
             clip_dur: export_dur,
             fade_in: clip.fade_in.max(0.0),
             fade_out: clip.fade_out.max(0.0),
@@ -219,6 +282,13 @@ pub fn try_export_mp4_prism(
             contrast: clip.contrast,
             saturation: clip.saturation,
             gamma: clip.gamma,
+            temperature: clip.temperature,
+            tint: clip.tint,
+            crop_left: clip.crop_left,
+            crop_right: clip.crop_right,
+            crop_top: clip.crop_top,
+            crop_bottom: clip.crop_bottom,
+            speed: spd,
             volume: clip.volume.max(0.0),
             muted: clip.muted,
         });
@@ -266,6 +336,9 @@ pub fn try_export_mp4_prism(
             .find(|s| s.media_type == MediaType::Audio);
         if let Some(au) = audio_stream {
             if !session.has_decoder(au.id) {
+                return Ok(false);
+            }
+            if (plan.speed - 1.0).abs() >= 1e-4 && !plan.muted {
                 return Ok(false);
             }
         }
@@ -384,13 +457,20 @@ pub fn try_export_mp4_prism(
                         return Ok(false);
                     }
 
-                    let rel_clip_secs = (pts_secs - plan.source_start).max(0.0);
+                    let rel_clip_secs = ((pts_secs - plan.source_start) / plan.speed).max(0.0);
                     let fade_factor = compute_fade_factor(
                         rel_clip_secs,
                         plan.clip_dur,
                         plan.fade_in,
                         plan.fade_out,
                     );
+                    let mut vf = crop_yuv420p_frame(
+                        vf,
+                        plan.crop_left,
+                        plan.crop_right,
+                        plan.crop_top,
+                        plan.crop_bottom,
+                    )?;
                     apply_video_fade_and_color(
                         &mut vf,
                         fade_factor,
@@ -398,6 +478,8 @@ pub fn try_export_mp4_prism(
                         plan.contrast,
                         plan.saturation,
                         plan.gamma,
+                        plan.temperature,
+                        plan.tint,
                     );
 
                     let tl_pts_secs = (clip_tl_offset + rel_clip_secs).max(0.0);
@@ -451,7 +533,7 @@ pub fn try_export_mp4_prism(
                     if pts_secs > plan.source_end {
                         continue;
                     }
-                    let rel_clip_secs = (pts_secs - plan.source_start).max(0.0);
+                    let rel_clip_secs = ((pts_secs - plan.source_start) / plan.speed).max(0.0);
                     let fade_factor = compute_fade_factor(
                         rel_clip_secs,
                         plan.clip_dur,
