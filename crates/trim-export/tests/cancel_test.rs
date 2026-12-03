@@ -72,11 +72,12 @@ fn test_export_cancel_kills_ffmpeg_and_removes_partial_output() {
     project.add_media(m);
     project.timeline.tracks[0].add_clip(Clip::new(&mid, 0.0, 30.0));
 
-    // Deliberately slow encode so the export is still running when we cancel.
+    // Deliberately slow FFmpeg encode (H.265) so CancelWatcher kills the ffmpeg child process.
     let preset = ExportPreset {
         width: Some(1920),
         height: Some(1080),
         fps: Some(25.0),
+        video_codec: "libx265".into(),
         crf: 12,
         preset: "veryslow".into(),
         hw_accel: HardwareAccel::Cpu,

@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
-use media_audio::{convert_audio_frame, AudioFrame, SampleFormat, SampleLayout};
+use media_audio::{convert_audio_frame, AudioFrame, ChannelLayout, SampleFormat, SampleLayout};
 use media_codecs::DecodedFrame;
-use media_core::{MediaError, MediaType, TimeBase, Timestamp};
+use media_core::{FrameInfo, MediaError, MediaType, TimeBase, Timestamp};
 use media_engine::{CancellationToken, ExportConfig, ExportSession, MediaSession};
 use media_video::{
     scale_video_frame_pooled, FramePool, PixelFormat, ScaleAlgorithm, VideoFramePool,
@@ -217,36 +217,60 @@ pub fn try_export_mp4_prism(
     if !output_path.to_ascii_lowercase().ends_with(".mp4") {
         return Ok(false);
     }
-    if preset.video_codec != "libx264" || preset.loudness_norm != LoudnessNorm::Off {
+    if preset.video_codec != "libx264" {
         return Ok(false);
     }
 
-    let mut active_clips: Vec<(&trim_core::track::Track, &Clip)> = project
+    let has_solo_audio = project.timeline.tracks.iter().any(|t| t.solo);
+    let has_audio_tracks = project.timeline.tracks.iter().any(|t| {
+        t.track_type == TrackType::Audio
+            && !t.muted
+            && (!has_solo_audio || t.solo)
+            && !t.clips.is_empty()
+    });
+
+    let mut active_clips: Vec<&Clip> = project
         .timeline
         .tracks
         .iter()
-        .filter(|t| t.visible && !t.muted)
-        .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+        .filter(|t| t.track_type == TrackType::Video && t.visible && !t.muted)
+        .flat_map(|t| t.clips.iter())
         .collect();
 
     if active_clips.is_empty() {
         return Ok(false);
     }
 
-    active_clips.sort_by(|a, b| a.1.timeline_in.total_cmp(&b.1.timeline_in));
+    active_clips.sort_by(|a, b| a.timeline_in.total_cmp(&b.timeline_in));
 
-    for (idx, (track, clip)) in active_clips.iter().enumerate() {
-        if track.track_type != TrackType::Video || !is_plain_clip(clip) {
+    let mut needs_compositing = false;
+    for (idx, clip) in active_clips.iter().enumerate() {
+        if clip.stabilization_strength > 0.001 {
+            // Deshake stabilization currently requires FFmpeg filtergraph.
             return Ok(false);
         }
-        if idx > 0 && active_clips[idx - 1].1.timeline_out > clip.timeline_in + 1e-3 {
-            // Overlapping clips require compositing/transitions -> FFmpeg filtergraph.
-            return Ok(false);
+        if !is_plain_clip(clip) {
+            needs_compositing = true;
+        }
+        if idx > 0 && active_clips[idx - 1].timeline_out > clip.timeline_in + 1e-3 {
+            needs_compositing = true;
         }
     }
 
+    if needs_compositing {
+        return export_composite_mp4_prism(
+            project,
+            preset,
+            output_path,
+            range,
+            has_audio_tracks,
+            cancel,
+            tx,
+        );
+    }
+
     let mut plans: Vec<ClipExportPlan> = Vec::with_capacity(active_clips.len());
-    for &(_, clip) in &active_clips {
+    for &clip in &active_clips {
         let Some(media_item) = project.media_pool.get(&clip.media_id) else {
             return Ok(false);
         };
@@ -330,24 +354,32 @@ pub fn try_export_mp4_prism(
             first_dims = Some((vp.width, vp.height, fn_n, fn_d));
         }
 
-        let audio_stream = info
-            .streams
-            .iter()
-            .find(|s| s.media_type == MediaType::Audio);
-        if let Some(au) = audio_stream {
-            if !session.has_decoder(au.id) {
-                return Ok(false);
+        if !has_audio_tracks {
+            let audio_stream = info
+                .streams
+                .iter()
+                .find(|s| s.media_type == MediaType::Audio);
+            if let Some(au) = audio_stream {
+                if !session.has_decoder(au.id) {
+                    return Ok(false);
+                }
+                if (plan.speed - 1.0).abs() >= 1e-4 && !plan.muted {
+                    return Ok(false);
+                }
             }
-            if (plan.speed - 1.0).abs() >= 1e-4 && !plan.muted {
-                return Ok(false);
+            let has_audio = audio_stream.is_some();
+            match expected_has_audio {
+                None => expected_has_audio = Some(has_audio),
+                Some(prev) if prev != has_audio => return Ok(false),
+                _ => {}
             }
         }
-        let has_audio = audio_stream.is_some();
-        match expected_has_audio {
-            None => expected_has_audio = Some(has_audio),
-            Some(prev) if prev != has_audio => return Ok(false),
-            _ => {}
-        }
+    }
+
+    let use_audio_mixer = has_audio_tracks
+        || (expected_has_audio == Some(true) && preset.loudness_norm != LoudnessNorm::Off);
+    if use_audio_mixer {
+        expected_has_audio = Some(true);
     }
 
     let Some((src_w, src_h, src_fps_num, src_fps_den)) = first_dims else {
@@ -517,7 +549,7 @@ pub fn try_export_mp4_prism(
                     let pct = ((tl_pts_secs / total_export_dur) * 100.0).clamp(0.0, 99.0) as f32;
                     let _ = tx.send(ExportMessage::Progress(pct));
                 }
-                Ok((sid, DecodedFrame::Audio(af))) if audio_id == Some(sid) => {
+                Ok((sid, DecodedFrame::Audio(af))) if !use_audio_mixer && audio_id == Some(sid) => {
                     let pts_secs = af
                         .info
                         .pts
@@ -580,12 +612,320 @@ pub fn try_export_mp4_prism(
         }
     }
 
+    if use_audio_mixer {
+        let loudness_gain = compute_loudness_gain(
+            project,
+            export_tl_start,
+            export_tl_end,
+            preset.loudness_norm,
+        );
+        push_audio_mixer_to_exporter(
+            &mut exporter,
+            project,
+            export_tl_start,
+            export_tl_end,
+            audio_tb,
+            loudness_gain,
+            cancel,
+            &token,
+            out_path,
+        )?;
+    }
+
     exporter.finish(Some(&token)).map_err(|e| e.to_string())?;
     let _ = tx.send(ExportMessage::Progress(100.0));
     log::info!(
         "prisM. Engine: exported {} ({} clip(s))",
         output_path,
         plans.len()
+    );
+    Ok(true)
+}
+
+fn compute_loudness_gain(project: &Project, tl_start: f64, tl_end: f64, norm: LoudnessNorm) -> f32 {
+    let Some(target_lufs) = norm.target_lufs() else {
+        return 1.0;
+    };
+    let mut mixer = trim_media::audio::AudioMixer::new();
+    let mut sum_sq = 0.0_f64;
+    let mut gated_count = 0u64;
+    let mut cursor_t = tl_start;
+    while cursor_t < tl_end - 1e-4 {
+        let win_end = (cursor_t + 1.0).min(tl_end);
+        let mixed = mixer.mix_timeline_chunk(project, cursor_t, win_end);
+        for &[l, r] in mixed {
+            let energy = 0.5 * (f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r));
+            if energy > 1e-7 {
+                sum_sq += energy;
+                gated_count += 1;
+            }
+        }
+        cursor_t = win_end;
+    }
+    if gated_count == 0 {
+        return 1.0;
+    }
+    let mean_sq = (sum_sq / gated_count as f64).max(1e-10);
+    let measured_lufs = (-0.691 + 10.0 * mean_sq.log10()) as f32;
+    let delta_db = (target_lufs - measured_lufs).clamp(-24.0, 24.0);
+    10.0_f32.powf(delta_db / 20.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_audio_mixer_to_exporter<W: std::io::Write + std::io::Seek + Send>(
+    exporter: &mut ExportSession<W>,
+    project: &Project,
+    tl_start: f64,
+    tl_end: f64,
+    audio_tb: TimeBase,
+    loudness_gain: f32,
+    cancel: &AtomicBool,
+    token: &CancellationToken,
+    out_path: &Path,
+) -> Result<(), String> {
+    let mut mixer = trim_media::audio::AudioMixer::new();
+    let mut cursor_t = tl_start;
+    let mut pts_samples: i64 = 0;
+    let apply_norm = (loudness_gain - 1.0).abs() > 1e-4;
+    while cursor_t < tl_end - 1e-4 {
+        if cancel.load(Ordering::SeqCst) {
+            token.cancel();
+            let _ = std::fs::remove_file(out_path);
+            return Err("Dışa aktarma iptal edildi.".to_string());
+        }
+        let win_end = (cursor_t + 1.0).min(tl_end);
+        let mixed = mixer.mix_timeline_chunk(project, cursor_t, win_end);
+        let n_frames = mixed.len();
+        let mut offset = 0usize;
+        while offset < n_frames {
+            let n = (n_frames - offset).min(1024);
+            let mut info = FrameInfo::new(audio_tb);
+            info.pts = Some(pts_samples);
+            let mut af = AudioFrame::allocate(
+                48_000,
+                ChannelLayout::Stereo,
+                SampleFormat::F32,
+                SampleLayout::Planar,
+                n,
+                info,
+            )
+            .map_err(|e| e.to_string())?;
+            let planes = af.buffer.planes_mut();
+            if planes.len() >= 2 {
+                for i in 0..n {
+                    let [mut l, mut r] = mixed[offset + i];
+                    if apply_norm {
+                        l = (l * loudness_gain).clamp(-0.98855, 0.98855);
+                        r = (r * loudness_gain).clamp(-0.98855, 0.98855);
+                    }
+                    planes[0][i * 4..i * 4 + 4].copy_from_slice(&l.to_le_bytes());
+                    planes[1][i * 4..i * 4 + 4].copy_from_slice(&r.to_le_bytes());
+                }
+            }
+            exporter
+                .push_audio(&af, Some(token))
+                .map_err(|e| e.to_string())?;
+            pts_samples += n as i64;
+            offset += n;
+        }
+        cursor_t = win_end;
+    }
+    Ok(())
+}
+
+fn rgba_image_to_yuv420p(
+    img: &image::RgbaImage,
+    info: FrameInfo,
+) -> Result<media_video::VideoFrame, String> {
+    let w = (img.width() & !1).max(2);
+    let h = (img.height() & !1).max(2);
+    let mut vf = media_video::VideoFrame::allocate(w, h, PixelFormat::Yuv420p, info)
+        .map_err(|e| e.to_string())?;
+    let raw = img.as_raw();
+    let src_w = img.width() as usize;
+    let (y_stride, u_stride, v_stride) = {
+        let planes = vf.buffer.planes();
+        (planes[0].stride(), planes[1].stride(), planes[2].stride())
+    };
+    let planes = vf.buffer.planes_mut();
+    let (y_plane, rest) = planes.split_at_mut(1);
+    let (u_plane, v_plane) = rest.split_at_mut(1);
+    let yd = y_plane[0].data_mut();
+    let ud = u_plane[0].data_mut();
+    let vd = v_plane[0].data_mut();
+
+    for row in 0..(h as usize) {
+        let y_row_off = row * y_stride;
+        let src_row_off = row * src_w * 4;
+        for col in 0..(w as usize) {
+            let p = src_row_off + col * 4;
+            let r = raw[p] as f32;
+            let g = raw[p + 1] as f32;
+            let b = raw[p + 2] as f32;
+            let y = (0.299 * r + 0.587 * g + 0.114 * b)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            yd[y_row_off + col] = y;
+        }
+    }
+
+    for row in (0..(h as usize)).step_by(2) {
+        let uv_row = row / 2;
+        let u_row_off = uv_row * u_stride;
+        let v_row_off = uv_row * v_stride;
+        for col in (0..(w as usize)).step_by(2) {
+            let mut r_sum = 0.0_f32;
+            let mut g_sum = 0.0_f32;
+            let mut b_sum = 0.0_f32;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let p = ((row + dy) * src_w + (col + dx)) * 4;
+                    r_sum += raw[p] as f32;
+                    g_sum += raw[p + 1] as f32;
+                    b_sum += raw[p + 2] as f32;
+                }
+            }
+            let r = r_sum * 0.25;
+            let g = g_sum * 0.25;
+            let b = b_sum * 0.25;
+            let u = (-0.168736 * r - 0.331264 * g + 0.5 * b + 128.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let v = (0.5 * r - 0.418688 * g - 0.081312 * b + 128.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            ud[u_row_off + col / 2] = u;
+            vd[v_row_off + col / 2] = v;
+        }
+    }
+
+    Ok(vf)
+}
+
+fn export_composite_mp4_prism(
+    project: &Project,
+    preset: &ExportPreset,
+    output_path: &str,
+    range: Option<(f64, f64)>,
+    has_audio_tracks: bool,
+    cancel: &AtomicBool,
+    tx: &Sender<ExportMessage>,
+) -> Result<bool, String> {
+    // Verify all referenced video items are supported natively by prisM-Engine before starting.
+    for media_item in project.media_pool.values() {
+        if media_item.media_type != trim_core::media::MediaType::Video {
+            continue;
+        }
+        let session = match MediaSession::open_path_builtin(&media_item.file_path) {
+            Ok(s) => s,
+            Err(err) if err.is_unsupported() => return Ok(false),
+            Err(err) => return Err(err.to_string()),
+        };
+        let Some(vs) = session
+            .media_info()
+            .streams
+            .iter()
+            .find(|s| s.media_type == MediaType::Video)
+        else {
+            return Ok(false);
+        };
+        if !session.has_decoder(vs.id) {
+            return Ok(false);
+        }
+    }
+
+    let (tl_start, tl_end) = match range {
+        Some((s, e)) if e > s + 1e-4 => (s, e),
+        _ => (0.0, project.timeline.duration()),
+    };
+    let total_dur = (tl_end - tl_start).max(1e-4);
+    let target_w = (preset.width.unwrap_or(project.timeline.width) & !1).max(2);
+    let target_h = (preset.height.unwrap_or(project.timeline.height) & !1).max(2);
+    let fps = preset.fps.unwrap_or(project.timeline.fps).max(1.0);
+    let fps_num = (fps.round() as u32).max(1);
+    let fps_den = 1u32;
+
+    let video_tb = TimeBase::new(fps_den, fps_num).map_err(|e| e.to_string())?;
+    let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
+    let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);
+    let has_any_audio = has_audio_tracks
+        || project
+            .media_pool
+            .values()
+            .any(|m| m.has_audio() || m.media_type == trim_core::media::MediaType::Video);
+    if !has_any_audio {
+        cfg.audio = None;
+    }
+
+    let out_path = Path::new(output_path);
+    if let Some(parent) = out_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let _ = tx.send(ExportMessage::Status(
+        "prisM. Engine (Çok Katmanlı Kompozisyon) ile dışa aktarılıyor...".to_string(),
+    ));
+
+    let mut exporter = ExportSession::create(out_path, cfg).map_err(|e| e.to_string())?;
+    let token = CancellationToken::new();
+    let mut video_engine = trim_media::video::VideoEngine::new();
+    let total_frames = ((total_dur * f64::from(fps_num) / f64::from(fps_den)).ceil() as i64).max(1);
+
+    for f_idx in 0..total_frames {
+        if cancel.load(Ordering::SeqCst) {
+            token.cancel();
+            drop(exporter);
+            let _ = std::fs::remove_file(out_path);
+            return Err("Dışa aktarma iptal edildi.".to_string());
+        }
+        let t = tl_start + (f_idx as f64) * f64::from(fps_den) / f64::from(fps_num);
+        let rgba = match video_engine.render_timeline_frame(project, t, false) {
+            Some(frame) => {
+                if frame.width() == target_w && frame.height() == target_h {
+                    (*frame).clone()
+                } else {
+                    image::imageops::resize(
+                        &*frame,
+                        target_w,
+                        target_h,
+                        image::imageops::FilterType::Triangle,
+                    )
+                }
+            }
+            None => image::RgbaImage::from_pixel(target_w, target_h, image::Rgba([0, 0, 0, 255])),
+        };
+        let mut info = FrameInfo::new(video_tb);
+        info.pts = Some(f_idx);
+        info.duration = Some(1);
+        let vf = rgba_image_to_yuv420p(&rgba, info)?;
+        exporter
+            .push_video(&vf, Some(&token))
+            .map_err(|e| e.to_string())?;
+        let pct = ((f_idx as f32 / total_frames as f32) * 90.0).clamp(0.0, 90.0);
+        let _ = tx.send(ExportMessage::Progress(pct));
+    }
+
+    if has_any_audio {
+        let loudness_gain = compute_loudness_gain(project, tl_start, tl_end, preset.loudness_norm);
+        push_audio_mixer_to_exporter(
+            &mut exporter,
+            project,
+            tl_start,
+            tl_end,
+            audio_tb,
+            loudness_gain,
+            cancel,
+            &token,
+            out_path,
+        )?;
+    }
+
+    exporter.finish(Some(&token)).map_err(|e| e.to_string())?;
+    let _ = tx.send(ExportMessage::Progress(100.0));
+    log::info!(
+        "prisM. Engine (composite): exported {} ({} frame(s))",
+        output_path,
+        total_frames
     );
     Ok(true)
 }
@@ -689,5 +1029,251 @@ mod tests {
 
         let probed = MediaSession::open_path_builtin(&out_path).expect("probe exported mp4");
         assert!(!probed.media_info().streams.is_empty());
+    }
+
+    #[test]
+    fn prism_export_with_separate_audio_track_via_audio_mixer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vid_path = dir.path().join("v1.mp4");
+        let wav_path = dir.path().join("a1.wav");
+        let out_path = dir.path().join("out_av.mp4");
+        write_synthetic_mp4(&vid_path, 15);
+
+        // Write a minimal 0.5s 48kHz stereo PCM16 WAV file
+        let num_samples: u32 = 24_000;
+        let data_bytes = num_samples * 4;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&2u16.to_le_bytes()); // Stereo
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..num_samples {
+            let s = ((i as f32 * 0.05).sin() * 8000.0) as i16;
+            wav.extend_from_slice(&s.to_le_bytes());
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&wav_path, &wav).expect("write wav");
+
+        let mut project = Project::default();
+        project.timeline.tracks.clear();
+
+        let mut mv = MediaItem::new(&vid_path);
+        mv.id = "mv".to_string();
+        mv.media_type = MediaType::Video;
+        mv.duration = 0.5;
+        project.media_pool.insert("mv".to_string(), mv);
+
+        let mut ma = MediaItem::new(&wav_path);
+        ma.id = "ma".to_string();
+        ma.media_type = MediaType::Audio;
+        ma.duration = 0.5;
+        project.media_pool.insert("ma".to_string(), ma);
+
+        let mut v_track = Track::new("V1", TrackType::Video);
+        let mut vc = Clip::new("mv", 0.0, 0.5);
+        vc.source_in = 0.0;
+        vc.source_out = Some(0.5);
+        v_track.add_clip(vc);
+
+        let mut a_track = Track::new("A1", TrackType::Audio);
+        let mut ac = Clip::new("ma", 0.0, 0.5);
+        ac.source_in = 0.0;
+        ac.source_out = Some(0.5);
+        a_track.add_clip(ac);
+
+        project.timeline.tracks.push(v_track);
+        project.timeline.tracks.push(a_track);
+
+        let preset = ExportPreset {
+            width: Some(32),
+            height: Some(32),
+            fps: Some(30.0),
+            loudness_norm: LoudnessNorm::Off,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let (tx, _rx) = channel();
+        let handled = try_export_mp4_prism(
+            &project,
+            &preset,
+            out_path.to_str().unwrap(),
+            None,
+            &cancel,
+            &tx,
+        )
+        .expect("export");
+        assert!(
+            handled,
+            "video + separate Audio track should export natively"
+        );
+        let sess = MediaSession::open_path_builtin(&out_path).expect("open exported mp4");
+        let streams = &sess.media_info().streams;
+        assert!(streams
+            .iter()
+            .any(|s| s.media_type == media_core::MediaType::Video));
+        assert!(streams
+            .iter()
+            .any(|s| s.media_type == media_core::MediaType::Audio));
+    }
+
+    #[test]
+    fn prism_export_overlapping_layers_and_transition_natively() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vid_a = dir.path().join("layer_a.mp4");
+        let vid_b = dir.path().join("layer_b.mp4");
+        let out_path = dir.path().join("out_composite.mp4");
+        write_synthetic_mp4(&vid_a, 15);
+        write_synthetic_mp4(&vid_b, 15);
+
+        let mut project = Project::default();
+        project.timeline.tracks.clear();
+
+        let mut ma = MediaItem::new(&vid_a);
+        ma.id = "ma".to_string();
+        ma.media_type = MediaType::Video;
+        ma.duration = 0.5;
+        project.media_pool.insert("ma".to_string(), ma);
+
+        let mut mb = MediaItem::new(&vid_b);
+        mb.id = "mb".to_string();
+        mb.media_type = MediaType::Video;
+        mb.duration = 0.5;
+        project.media_pool.insert("mb".to_string(), mb);
+
+        let mut v1 = Track::new("V1", TrackType::Video);
+        let mut c1 = Clip::new("ma", 0.0, 0.5);
+        c1.source_in = 0.0;
+        c1.source_out = Some(0.5);
+        c1.transition_in = Some("cross_dissolve".to_string());
+        c1.fade_in = 0.2;
+        v1.add_clip(c1);
+
+        let mut v2 = Track::new("V2", TrackType::Video);
+        let mut c2 = Clip::new("mb", 0.1, 0.4);
+        c2.source_in = 0.0;
+        c2.source_out = Some(0.3);
+        c2.opacity = 0.6;
+        v2.add_clip(c2);
+
+        project.timeline.tracks.push(v2);
+        project.timeline.tracks.push(v1);
+
+        let preset = ExportPreset {
+            width: Some(32),
+            height: Some(32),
+            fps: Some(30.0),
+            loudness_norm: LoudnessNorm::Off,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let (tx, _rx) = channel();
+        let handled = try_export_mp4_prism(
+            &project,
+            &preset,
+            out_path.to_str().unwrap(),
+            None,
+            &cancel,
+            &tx,
+        )
+        .expect("composite export");
+        assert!(
+            handled,
+            "overlapping layers + transition should export natively"
+        );
+        let sess = MediaSession::open_path_builtin(&out_path).expect("open composite mp4");
+        assert!(sess
+            .media_info()
+            .streams
+            .iter()
+            .any(|s| s.media_type == media_core::MediaType::Video));
+    }
+
+    #[test]
+    fn prism_export_loudness_norm_youtube_natively() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vid_path = dir.path().join("v_norm.mp4");
+        let wav_path = dir.path().join("a_norm.wav");
+        let out_path = dir.path().join("out_norm.mp4");
+        write_synthetic_mp4(&vid_path, 15);
+
+        let num_samples: u32 = 24_000;
+        let data_bytes = num_samples * 4;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..num_samples {
+            let s = ((i as f32 * 0.05).sin() * 1500.0) as i16;
+            wav.extend_from_slice(&s.to_le_bytes());
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&wav_path, &wav).expect("write wav");
+
+        let mut project = Project::default();
+        project.timeline.tracks.clear();
+        let mut mv = MediaItem::new(&vid_path);
+        mv.id = "mv".to_string();
+        mv.media_type = MediaType::Video;
+        mv.duration = 0.5;
+        project.media_pool.insert("mv".to_string(), mv);
+
+        let mut ma = MediaItem::new(&wav_path);
+        ma.id = "ma".to_string();
+        ma.media_type = MediaType::Audio;
+        ma.duration = 0.5;
+        project.media_pool.insert("ma".to_string(), ma);
+
+        let mut v_track = Track::new("V1", TrackType::Video);
+        let mut vc = Clip::new("mv", 0.0, 0.5);
+        vc.source_in = 0.0;
+        vc.source_out = Some(0.5);
+        v_track.add_clip(vc);
+
+        let mut a_track = Track::new("A1", TrackType::Audio);
+        let mut ac = Clip::new("ma", 0.0, 0.5);
+        ac.source_in = 0.0;
+        ac.source_out = Some(0.5);
+        a_track.add_clip(ac);
+
+        project.timeline.tracks.push(v_track);
+        project.timeline.tracks.push(a_track);
+
+        let preset = ExportPreset {
+            width: Some(32),
+            height: Some(32),
+            fps: Some(30.0),
+            loudness_norm: LoudnessNorm::YouTube,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let (tx, _rx) = channel();
+        let handled = try_export_mp4_prism(
+            &project,
+            &preset,
+            out_path.to_str().unwrap(),
+            None,
+            &cancel,
+            &tx,
+        )
+        .expect("norm export");
+        assert!(handled, "YouTube LoudnessNorm MP4 should export natively");
+        assert!(out_path.is_file());
     }
 }

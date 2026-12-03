@@ -3651,6 +3651,7 @@ dependencies = [
 name = "trim-export"
 version = "2026.11.3"
 dependencies = [
+ "image",
  "log",
  "media-audio",
  "media-codecs",
