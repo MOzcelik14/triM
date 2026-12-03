@@ -255,16 +255,24 @@ fn extract_and_cache_waveform(
     let sample_rate = points_per_second * 40;
     let detected_pcm = crate::analyzer::detect_forced_pcm_input_codec(path);
 
-    let mut raw_pcm = if let Some(info) = detected_pcm {
-        let b = run_ffmpeg_waveform_decode(path_str, sample_rate, Some(info.codec), Some("0:a:0?"));
-        if b.len() >= 80 {
-            b
+    let mut raw_pcm = match crate::prism_backend::extract_audio_pcm_prism(path, sample_rate) {
+        Ok(Some(pcm)) if pcm.len() >= 80 => pcm,
+        _ => Vec::new(),
+    };
+
+    if raw_pcm.len() < 80 {
+        raw_pcm = if let Some(info) = detected_pcm {
+            let b =
+                run_ffmpeg_waveform_decode(path_str, sample_rate, Some(info.codec), Some("0:a:0?"));
+            if b.len() >= 80 {
+                b
+            } else {
+                run_ffmpeg_waveform_decode(path_str, sample_rate, None, Some("0:a:0?"))
+            }
         } else {
             run_ffmpeg_waveform_decode(path_str, sample_rate, None, Some("0:a:0?"))
-        }
-    } else {
-        run_ffmpeg_waveform_decode(path_str, sample_rate, None, Some("0:a:0?"))
-    };
+        };
+    }
 
     if raw_pcm.len() < 80 {
         raw_pcm = run_ffmpeg_waveform_decode(path_str, sample_rate, None, None);

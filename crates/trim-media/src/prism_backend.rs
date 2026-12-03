@@ -6,11 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 
-use image::RgbaImage;
+use image::{RgbImage, RgbaImage};
 
+use media_audio::{convert_audio_frame, ChannelLayout, SampleFormat, SampleLayout};
 use media_codecs::DecodedFrame;
 use media_core::{MediaError, MediaType, TimeBase, Timestamp};
-use media_engine::MediaSession;
+use media_engine::{CancellationToken, ExportConfig, ExportSession, MediaSession};
 use media_video::{
     scale_video_frame_pooled, yuv420p_to_rgba8_pooled, FramePool, PixelFormat, ScaleAlgorithm,
     VideoFramePool,
@@ -363,6 +364,362 @@ pub fn stream_forward_prism(
         }
     }
 
+    Ok(true)
+}
+
+/// Decodes an 8-tile (or `tile_count`-tile) horizontal RGB filmstrip image from `path`
+/// using **prisM. Engine**, scaling and center-cropping each tile to `tile_w x tile_h`.
+///
+/// Returns `Ok(None)` on unsupported containers/codecs so `ThumbnailGenerator` falls back to FFmpeg.
+pub fn decode_filmstrip_prism(
+    path: impl AsRef<Path>,
+    duration_secs: f64,
+    tile_count: usize,
+    tile_w: u32,
+    tile_h: u32,
+) -> Result<Option<RgbImage>, String> {
+    if tile_count == 0 || tile_w == 0 || tile_h == 0 {
+        return Ok(None);
+    }
+
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(video_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(video_stream.id) {
+        return Ok(None);
+    }
+
+    let dur = duration_secs.max(0.8);
+    let pool = shared_pool();
+    let mut strip = RgbImage::new(tile_w * tile_count as u32, tile_h);
+
+    for idx in 0..tile_count {
+        let ts_secs = (idx as f64 + 0.5) * dur / tile_count as f64;
+        let target_us = (ts_secs.max(0.0) * 1_000_000.0).round() as i64;
+        let target_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
+            .rescale_to(video_stream.time_base)
+            .unwrap_or_else(|| Timestamp::new(0, video_stream.time_base));
+
+        let decoded = match session.seek_frame_accurate(video_stream.id, target_ts, None) {
+            Ok(Some((_, DecodedFrame::Video(vf)))) => vf,
+            Ok(Some(_)) | Ok(None) => return Ok(None),
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
+                return Ok(None);
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+
+        let src_w = decoded.width.max(1);
+        let src_h = decoded.height.max(1);
+        let scale = (tile_w as f64 / src_w as f64).max(tile_h as f64 / src_h as f64);
+        let mut scale_w = (src_w as f64 * scale).ceil().max(tile_w as f64) as u32;
+        let mut scale_h = (src_h as f64 * scale).ceil().max(tile_h as f64) as u32;
+        // Keep YUV420p dimensions even when possible.
+        if decoded.format == PixelFormat::Yuv420p {
+            if scale_w % 2 != 0 {
+                scale_w += 1;
+            }
+            if scale_h % 2 != 0 {
+                scale_h += 1;
+            }
+        }
+
+        let rgba = if decoded.format == PixelFormat::Yuv420p {
+            let scaled = if scale_w != decoded.width || scale_h != decoded.height {
+                Some(
+                    scale_video_frame_pooled(
+                        &decoded,
+                        scale_w,
+                        scale_h,
+                        ScaleAlgorithm::Bilinear,
+                        pool,
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+            let src_yuv = scaled.as_ref().unwrap_or(&decoded);
+            let out = yuv420p_to_rgba8_pooled(src_yuv, pool).map_err(|e| e.to_string())?;
+            if let Some(s) = scaled {
+                pool.release(s);
+            }
+            out
+        } else if scale_w != decoded.width || scale_h != decoded.height {
+            scale_video_frame_pooled(&decoded, scale_w, scale_h, ScaleAlgorithm::Bilinear, pool)
+                .map_err(|e| e.to_string())?
+        } else {
+            decoded
+        };
+
+        if let Some(plane) = rgba.buffer.plane(0) {
+            let stride = plane.stride();
+            let data = plane.data();
+            let crop_x = (rgba.width.saturating_sub(tile_w)) / 2;
+            let crop_y = (rgba.height.saturating_sub(tile_h)) / 2;
+            let x_offset = idx as u32 * tile_w;
+
+            for y in 0..tile_h {
+                let sy = (crop_y + y) as usize;
+                let row = &data[sy * stride..];
+                for x in 0..tile_w {
+                    let sx = (crop_x + x) as usize * 4;
+                    if sx + 2 < row.len() {
+                        strip.put_pixel(
+                            x_offset + x,
+                            y,
+                            image::Rgb([row[sx], row[sx + 1], row[sx + 2]]),
+                        );
+                    }
+                }
+            }
+        }
+        pool.release(rgba);
+    }
+
+    Ok(Some(strip))
+}
+
+/// Extracts mono `s16le` PCM bytes at `target_sample_rate` from `path` using **prisM. Engine**.
+///
+/// Returns `Ok(None)` when the container/codec is unsupported or has no audio stream so
+/// `WaveformGenerator` can fall back cleanly to FFmpeg.
+pub fn extract_audio_pcm_prism(
+    path: impl AsRef<Path>,
+    target_sample_rate: u32,
+) -> Result<Option<Vec<u8>>, String> {
+    const MAX_WAVEFORM_PCM_BYTES: usize = 128 * 1024 * 1024;
+
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(audio_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(audio_stream.id) {
+        return Ok(None);
+    }
+
+    let mut raw_pcm = Vec::new();
+    loop {
+        if raw_pcm.len() >= MAX_WAVEFORM_PCM_BYTES {
+            break;
+        }
+        match session.next_frame_for_stream(audio_stream.id) {
+            Ok(DecodedFrame::Audio(af)) => {
+                let converted = convert_audio_frame(
+                    &af,
+                    target_sample_rate.max(1),
+                    ChannelLayout::Mono,
+                    SampleFormat::I16,
+                    SampleLayout::Interleaved,
+                )
+                .map_err(|e| e.to_string())?;
+                if let Some(plane) = converted.buffer.plane(0) {
+                    let remaining = MAX_WAVEFORM_PCM_BYTES - raw_pcm.len();
+                    let take = plane.len().min(remaining);
+                    raw_pcm.extend_from_slice(&plane[..take]);
+                }
+            }
+            Ok(DecodedFrame::Video(_)) => {}
+            Err(MediaError::EndOfStream) => break,
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_))
+                if raw_pcm.is_empty() =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+
+    if raw_pcm.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(raw_pcm))
+    }
+}
+
+/// Generates a standardized 720p H.264/AAC MP4 proxy file using **prisM. Engine**.
+///
+/// Returns `Ok(true)` when proxy generation succeeded, `Ok(false)` when the source
+/// container or codecs are unsupported so `proxy.rs` falls back to FFmpeg.
+pub fn generate_proxy_prism(src: &Path, out: &Path, cancel: &AtomicBool) -> Result<bool, String> {
+    let mut session = match MediaSession::open_path_builtin(src) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(false),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let info = session.media_info().clone();
+    let Some(video_stream) = info
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video)
+        .cloned()
+    else {
+        return Ok(false);
+    };
+    if !session.has_decoder(video_stream.id) {
+        return Ok(false);
+    }
+
+    let audio_stream = info
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio)
+        .cloned();
+    if let Some(ref au) = audio_stream {
+        if !session.has_decoder(au.id) {
+            return Ok(false);
+        }
+    }
+
+    let Some(vp) = video_stream.codec.video.as_ref() else {
+        return Ok(false);
+    };
+    let (src_w, src_h) = (vp.width, vp.height);
+    if src_w < 2 || src_h < 2 {
+        return Ok(false);
+    }
+
+    let (target_w, target_h) = if src_h > 720 {
+        let w = ((src_w as f64 * 720.0 / src_h as f64).round() as u32) & !1;
+        (w.max(2), 720)
+    } else {
+        ((src_w & !1).max(2), (src_h & !1).max(2))
+    };
+
+    let (fps_num, fps_den) = vp
+        .frame_rate
+        .filter(|r| r.num > 0 && r.den > 0)
+        .map(|r| (r.num as u32, r.den as u32))
+        .unwrap_or((30, 1));
+
+    let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);
+    if audio_stream.is_none() {
+        cfg.audio = None;
+    }
+
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp_out = out.with_extension(format!("prism.tmp.{}.mp4", std::process::id()));
+    let mut exporter = match ExportSession::create(&tmp_out, cfg) {
+        Ok(e) => e,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err(err.to_string());
+        }
+    };
+
+    let token = CancellationToken::new();
+    let pool = shared_pool();
+    let audio_id = audio_stream.as_ref().map(|s| s.id);
+    let mut pushed_any = false;
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            token.cancel();
+            drop(exporter);
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err("Proxy oluşturma iptal edildi.".to_string());
+        }
+
+        match session.next_frame() {
+            Ok((sid, DecodedFrame::Video(vf))) if sid == video_stream.id => {
+                if vf.format != PixelFormat::Yuv420p {
+                    drop(exporter);
+                    let _ = std::fs::remove_file(&tmp_out);
+                    return Ok(false);
+                }
+                if vf.width == target_w && vf.height == target_h {
+                    if let Err(err) = exporter.push_video(&vf, Some(&token)) {
+                        let _ = std::fs::remove_file(&tmp_out);
+                        return Err(err.to_string());
+                    }
+                } else {
+                    let scaled = match scale_video_frame_pooled(
+                        &vf,
+                        target_w,
+                        target_h,
+                        ScaleAlgorithm::Bilinear,
+                        pool,
+                    ) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            let _ = std::fs::remove_file(&tmp_out);
+                            return Err(err.to_string());
+                        }
+                    };
+                    let res = exporter.push_video(&scaled, Some(&token));
+                    pool.release(scaled);
+                    if let Err(err) = res {
+                        let _ = std::fs::remove_file(&tmp_out);
+                        return Err(err.to_string());
+                    }
+                }
+                pushed_any = true;
+            }
+            Ok((sid, DecodedFrame::Audio(af))) if audio_id == Some(sid) => {
+                if let Err(err) = exporter.push_audio(&af, Some(&token)) {
+                    let _ = std::fs::remove_file(&tmp_out);
+                    return Err(err.to_string());
+                }
+                pushed_any = true;
+            }
+            Ok(_) => {}
+            Err(MediaError::EndOfStream) => break,
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_))
+                if !pushed_any =>
+            {
+                drop(exporter);
+                let _ = std::fs::remove_file(&tmp_out);
+                return Ok(false);
+            }
+            Err(err) => {
+                drop(exporter);
+                let _ = std::fs::remove_file(&tmp_out);
+                return Err(err.to_string());
+            }
+        }
+    }
+
+    if let Err(err) = exporter.finish(Some(&token)) {
+        let _ = std::fs::remove_file(&tmp_out);
+        return Err(err.to_string());
+    }
+
+    std::fs::rename(&tmp_out, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_out);
+        format!("Proxy dosyası taşınamadı (disk dolu veya izin yok?): {e}")
+    })?;
+    log::info!(
+        "prisM. Engine: generated 720p proxy {} ({target_w}x{target_h})",
+        out.display()
+    );
     Ok(true)
 }
 
