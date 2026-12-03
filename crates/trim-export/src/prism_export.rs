@@ -34,8 +34,6 @@ fn is_plain_clip(clip: &Clip) -> bool {
         && (clip.speed - 1.0).abs() < 1e-4
         && clip.transition_in.is_none()
         && clip.transition_out.is_none()
-        && (clip.saturation - 1.0).abs() < 1e-4
-        && (clip.gamma - 1.0).abs() < 1e-4
         && clip.temperature == 0.0
         && clip.tint == 0.0
         && clip.custom_lut_path.is_none()
@@ -62,20 +60,31 @@ fn apply_video_fade_and_color(
     fade_factor: f64,
     brightness: f64,
     contrast: f64,
+    saturation: f64,
+    gamma: f64,
 ) {
-    let needs_luma =
-        fade_factor < 0.999 || brightness.abs() > 1e-4 || (contrast - 1.0).abs() > 1e-4;
-    let needs_chroma = fade_factor < 0.999;
+    let has_gamma = (gamma - 1.0).abs() > 1e-4 && gamma > 0.01;
+    let needs_luma = fade_factor < 0.999
+        || brightness.abs() > 1e-4
+        || (contrast - 1.0).abs() > 1e-4
+        || has_gamma;
+    let chroma_scale = fade_factor * saturation.max(0.0);
+    let needs_chroma = (chroma_scale - 1.0).abs() > 1e-4;
     if !needs_luma && !needs_chroma {
         return;
     }
 
+    let inv_gamma = if has_gamma { 1.0 / gamma } else { 1.0 };
     let planes = vf.buffer.planes_mut();
     if needs_luma {
         if let Some(y_plane) = planes.get_mut(0) {
             let b_off = brightness * 255.0;
             for px in y_plane.data_mut() {
-                let v = ((f64::from(*px) - 16.0) * contrast + 16.0 + b_off) * fade_factor;
+                let mut v = ((f64::from(*px) - 16.0) * contrast + 16.0 + b_off).clamp(0.0, 255.0);
+                if has_gamma {
+                    v = (v / 255.0).powf(inv_gamma) * 255.0;
+                }
+                v *= fade_factor;
                 *px = v.round().clamp(0.0, 255.0) as u8;
             }
         }
@@ -84,7 +93,7 @@ fn apply_video_fade_and_color(
         for plane_idx in 1..=2 {
             if let Some(c_plane) = planes.get_mut(plane_idx) {
                 for px in c_plane.data_mut() {
-                    let v = 128.0 + (f64::from(*px) - 128.0) * fade_factor;
+                    let v = 128.0 + (f64::from(*px) - 128.0) * chroma_scale;
                     *px = v.round().clamp(0.0, 255.0) as u8;
                 }
             }
@@ -124,6 +133,8 @@ struct ClipExportPlan {
     fade_out: f64,
     brightness: f64,
     contrast: f64,
+    saturation: f64,
+    gamma: f64,
     volume: f64,
     muted: bool,
 }
@@ -206,6 +217,8 @@ pub fn try_export_mp4_prism(
             fade_out: clip.fade_out.max(0.0),
             brightness: clip.brightness,
             contrast: clip.contrast,
+            saturation: clip.saturation,
+            gamma: clip.gamma,
             volume: clip.volume.max(0.0),
             muted: clip.muted,
         });
@@ -383,6 +396,8 @@ pub fn try_export_mp4_prism(
                         fade_factor,
                         plan.brightness,
                         plan.contrast,
+                        plan.saturation,
+                        plan.gamma,
                     );
 
                     let tl_pts_secs = (clip_tl_offset + rel_clip_secs).max(0.0);
@@ -557,6 +572,8 @@ mod tests {
         c2.source_in = 0.0;
         c2.fade_out = 0.05;
         c2.brightness = 0.1;
+        c2.saturation = 1.15;
+        c2.gamma = 1.05;
         c2.volume = 0.8;
         track.clips.push(c1);
         track.clips.push(c2);
