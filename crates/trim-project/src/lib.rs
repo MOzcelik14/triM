@@ -1254,18 +1254,31 @@ mod tests {
             let orig_perms = fs::metadata(dir.path()).unwrap().permissions();
             fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
 
-            let res = write_atomic(&proj_path, b"corrupted partial write");
-            fs::set_permissions(dir.path(), orig_perms).unwrap();
+            // Root inside Linux containers (e.g. Fedora CI) bypasses 0o555 directory permissions.
+            let probe = dir.path().join(".perm_probe");
+            let write_blocked = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+                .is_err();
+            let _ = fs::remove_file(&probe);
 
-            assert!(
-                res.is_err(),
-                "write_atomic must fail without non-atomic fallback"
-            );
-            assert_eq!(
-                fs::read(&proj_path).unwrap(),
-                v2_bytes,
-                "existing .trim file must remain intact on failure"
-            );
+            if write_blocked {
+                let res = write_atomic(&proj_path, b"corrupted partial write");
+                fs::set_permissions(dir.path(), orig_perms).unwrap();
+
+                assert!(
+                    res.is_err(),
+                    "write_atomic must fail without non-atomic fallback"
+                );
+                assert_eq!(
+                    fs::read(&proj_path).unwrap(),
+                    v2_bytes,
+                    "existing .trim file must remain intact on failure"
+                );
+            } else {
+                fs::set_permissions(dir.path(), orig_perms).unwrap();
+            }
         }
     }
 }
