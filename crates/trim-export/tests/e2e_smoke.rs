@@ -1,6 +1,62 @@
+use media_core::{FrameInfo, TimeBase};
+use media_engine::{ExportConfig, ExportSession};
+use media_video::{PixelFormat, VideoFrame};
 use trim_core::{Clip, MediaItem, MediaType, Project};
 use trim_export::{ExportPreset, HardwareAccel, TimelineExporter};
-use trim_media::ffmpeg::{ffmpeg_cmd, ffprobe_cmd, is_ffmpeg_available, is_ffprobe_available};
+use trim_media::ffmpeg::{ffprobe_cmd, is_ffmpeg_available, is_ffprobe_available};
+
+fn write_native_solid_mp4(
+    path: &std::path::Path,
+    w: u32,
+    h: u32,
+    fps: u32,
+    frames: i64,
+    y: u8,
+    u: u8,
+    v: u8,
+) {
+    let mut cfg = ExportConfig::new(w, h, fps, 1);
+    cfg.video.qp = 20;
+    cfg.audio = None;
+    let mut session = ExportSession::create(path, cfg).expect("create mp4");
+    let tb = TimeBase::new(1, fps).expect("tb");
+    for i in 0..frames {
+        let mut info = FrameInfo::new(tb);
+        info.pts = Some(i);
+        info.duration = Some(1);
+        let mut vf = VideoFrame::allocate(w, h, PixelFormat::Yuv420p, info).expect("vf");
+        let planes = vf.buffer.planes_mut();
+        planes[0].data_mut().fill(y);
+        planes[1].data_mut().fill(u);
+        planes[2].data_mut().fill(v);
+        session.push_video(&vf, None).expect("push");
+    }
+    session.finish(None).expect("finish");
+}
+
+fn write_native_sine_wav(path: &std::path::Path, sample_rate: u32, duration_secs: f64) {
+    let total_samples = (f64::from(sample_rate) * duration_secs).round() as usize;
+    let data_bytes = u32::try_from(total_samples * 2).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    out.extend_from_slice(&2_u16.to_le_bytes());
+    out.extend_from_slice(&16_u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..total_samples {
+        let t = i as f64 / f64::from(sample_rate);
+        let s = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 16000.0) as i16;
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, out).expect("write wav");
+}
 
 #[test]
 fn test_headless_e2e_two_clips_transition_and_audio_smoke() {
@@ -17,62 +73,9 @@ fn test_headless_e2e_two_clips_transition_and_audio_smoke() {
     let a1_path = tmp.path().join("tone.wav");
     let out_path = tmp.path().join("e2e_smoke_out.mp4");
 
-    assert!(
-        ffmpeg_cmd()
-            .args([
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=red:s=320x180:r=25:d=1.2",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&v1_path)
-            .output()
-            .expect("gen clip1")
-            .status
-            .success(),
-        "clip1 generation failed"
-    );
-    assert!(
-        ffmpeg_cmd()
-            .args([
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=blue:s=320x180:r=25:d=1.2",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&v2_path)
-            .output()
-            .expect("gen clip2")
-            .status
-            .success(),
-        "clip2 generation failed"
-    );
-    assert!(
-        ffmpeg_cmd()
-            .args([
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:sample_rate=48000:duration=2.0",
-            ])
-            .arg(&a1_path)
-            .output()
-            .expect("gen audio")
-            .status
-            .success(),
-        "audio generation failed"
-    );
+    write_native_solid_mp4(&v1_path, 320, 180, 25, 30, 81, 90, 240);
+    write_native_solid_mp4(&v2_path, 320, 180, 25, 30, 41, 240, 110);
+    write_native_sine_wav(&a1_path, 48_000, 2.0);
 
     let mut project = Project::default();
     project.settings.width = 320;
