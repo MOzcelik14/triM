@@ -6,7 +6,7 @@
 
 <h1>triM.</h1>
 
-<p>Rust, egui, OpenGL ve FFmpeg ile geliştirilen hafif, yerel öncelikli, doğrusal olmayan (non-linear) masaüstü video düzenleyici.</p>
+<p>Rust, egui, OpenGL, prisM-Engine ve FFmpeg ile geliştirilen hafif, yerel öncelikli, doğrusal olmayan (non-linear) masaüstü video düzenleyici.</p>
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/MOzcelik14/triM?style=flat-square&color=2f3542" alt="Lisans" /></a>
@@ -39,7 +39,7 @@
 
 **triM.**, Linux ve Windows için Rust ile geliştirilen açık kaynaklı, doğrusal olmayan bir masaüstü video düzenleyicidir (NLE). Abonelik, bulut yüklemesi veya hesap zorunluluğu olmadan hızlı ve öngörülebilir bir kurgu ortamı arayan içerik üreticileri, teknik kurgucular ve küçük ekipler için tasarlanmıştır. Video çözümleme, önizleme kompozisyonu, ses miksajı, konuşma deşifresi ve dışa aktarma işlemlerinin tamamı kullanıcının kendi bilgisayarında yerel olarak çalışır.
 
-Uygulama; `egui` ve `eframe` tabanlı masaüstü arayüzünü, otomatik CPU geri dönüşüne (fallback) sahip OpenGL 3.3 / GLES 3.0 framebuffer kompozitörünü (`glow`) ve FFmpeg tabanlı medya/dışa aktarma hattını bir araya getirir. Projeler okunabilir `.trim` JSON formatında atomik yazma, taşınabilir paketleme ve çökme kurtarma desteğiyle saklanır.
+Uygulama; `egui` ve `eframe` tabanlı masaüstü arayüzünü, PBO readback ve otomatik CPU geri dönüşüne (fallback) sahip özel OpenGL 3.3 / GLES 3.0 framebuffer kompozitörünü (`trim-render` / `glow`) ve **prisM-Engine** + FFmpeg hibrit medya/dışa aktarma hattını bir araya getirir. Projeler okunabilir `.trim` JSON formatında `.trim.bak` yedekli atomik yazma, taşınabilir paketleme ve sürümlenmiş otomatik kayıt (snapshot) kurtarma desteğiyle saklanır.
 
 **triM.**, **steM.**, **beaM.** ve **draM.** ile birlikte **prisM. Suite** ekosisteminin bir parçası olarak geliştirilmektedir.
 
@@ -49,7 +49,7 @@ Uygulama; `egui` ve `eframe` tabanlı masaüstü arayüzünü, otomatik CPU geri
 - **Deterministik Geri Al/Yinele ile çok kanallı kurgu**: Sınırsız video ve ses kanalı, bağlı klip grupları, bileşik (Compound) ve iç içe (Nested) sekanslar, manyetik hizalama, işaretçiler ve 200 adımla sınırlı komut yığını.
 - **Renk derecelendirme, scope ve kompozisyon**: Lift/Gamma/Gain renk tekerlekleri, özel RGB/Luma spline eğrileri, 6 vektörlü HSL eğrileri, 3D HSL Qualifier, `.cube` 3D LUT desteği, 2x2 Quad Scope, CIE 1931 kromatisite, ekran bölme karşılaştırması (Split-Screen Wipe), vektör maskeler ve 11 karışım modu.
 - **Tümleşik ses DSP ve kayıt**: Klip başına kalıcı 6 bant parametrik EQ, kompresör, limiter, de-esser, stereo pan, reverb/echo, ana kanal lookahead brickwall limiter, sesli scrubbing ve dahili seslendirme/ekran kaydı içeren 48 kHz stereo mikser.
-- **Donanım destekli FFmpeg dışa aktarma ve proje değişimi**: Çalışma zamanı donanım kodlayıcı tespiti (NVENC, QSV, VAAPI, AMF, VideoToolbox, CPU), sıralı render kuyruğu, YouTube/MP4 bölümleme ve CMX 3600 EDL / FCPXML içe ve dışa aktarımı.
+- **Donanım destekli prisM-Engine + FFmpeg dışa aktarma ve proje değişimi**: **prisM-Engine** ile FFmpeg'siz yerel MP4/MOV/MKV analizi, frame-accurate seek ve düz MP4 dışa aktarma; karmaşık efektler için çalışma zamanı donanım kodlayıcı tespiti (NVENC, QSV, VAAPI, AMF, VideoToolbox, CPU), diske kalıcı (`render_queue.json`) sıralı render kuyruğu, YouTube/MP4 bölümleme ve CMX 3600 EDL (Drop-Frame `;`), FCPXML v1.9 (`RationalTime`) ve OpenTimelineIO (`.otio`) içe/dışa aktarımı.
 
 ## Özellikler
 
@@ -281,42 +281,41 @@ Projeler seçtiğiniz konuma `.trim` JSON dosyası olarak kaydedilir. **Projeyi 
 
 ## Mimari
 
-Çalışma alanı; alan modeli, geri alınabilir komutlar, medya çözümleme, FFmpeg dışa aktarma ve masaüstü arayüzü arasında net sınırlar kuran sekiz Rust crate'inden oluşur:
+Çalışma alanı; alan modeli, geri alınabilir komutlar, medya çözümleme, GPU kompozisyonu, dışa aktarma ve masaüstü arayüzü arasında net sınırlar kuran dokuz Rust crate'inden oluşur:
 
 | Crate | Sorumluluk |
 | :--- | :--- |
-| `trim-core` | Alan modelleri (`Project`, `TimelineModel`, `Track`, `Clip`, `MediaItem`, `Marker`, `Sequence`), keyframe/Bezier matematiği, renk/scope, maskeler, altyazılar, değişim veri üreticileri ve yol/tercih yardımcıları. |
-| `trim-commands` | `Command` trait'i, sınırlı `UndoStack` ve 30+ geri alınabilir kurgu/inspector komutu. |
+| `trim-core` | Alan modelleri (`Project`, `TimelineModel`, `Track`, `AudioBus`, `Clip`, `TransitionKind`, `MediaItem`, `Marker`, `Sequence`), `FrameRate`/`RationalTime`, keyframe/Bezier matematiği, `color/` (`presets`, `curves_and_hsl`), maskeler, altyazılar, EDL/FCPXML/OTIO değişimi, 31 eylemli `KeymapConfig`, `ProxyMode` ve `LruCache`. |
+| `trim-commands` | `Command` trait'i, sınırlı `UndoStack` ve `RollTrimCommand`/`SlideTrimCommand` dahil 30+ geri alınabilir kurgu/inspector komutu. |
 | `trim-timeline` | Oynatma kafası tabanlı düzenleme noktası gezinmesi ve bölme/dalgalı kırpma akışları. |
-| `trim-project` | Atomik `.trim` kaydetme/yükleme, taşınabilir proje paketleme ve `AutosaveManager` kurtarma yöneticisi. |
-| `trim-media` | FFmpeg/FFprobe ikili tespiti, üst veri ve MP4 PCM atom analizi, `VideoEngine` (çok katmanlı `PlaybackStreamer`, `AsyncFrameDecoder`, LRU önbellekler), `AudioMixer` (48 kHz PCM, kalıcı klip DSP, lookahead limiter), dalga formları, küçük resimler, proxy, sahne/sessizlik algılama, Whisper ve kayıt. |
-| `trim-export` | FFmpeg `-filter_complex` üretim hattı (`TimelineExporter`), arka plan `ExportRunner`, sıralı `RenderQueue`, hazır profiller ve EDL/FCPXML ayrıştırıcı/üreticileri. |
-| `trim-ui` | `eframe::App` arayüzü (`TrimApp`), OpenGL `GpuCompositor`, zaman çizelgesi tuvali, monitörler, inspector, scope paneli, medya havuzu, i18n ve diyaloglar. |
+| `trim-project` | `.trim.bak` rotasyonlu katı atomik `.trim` kaydetme/yükleme, taşınabilir proje paketleme ve `AutosaveManager` sürümlü snapshot kurtarma yöneticisi. |
+| `trim-media` | **prisM-Engine** adaptörü (`prism_backend.rs` ile FFmpeg'siz analiz/seek), FFmpeg/FFprobe ikili ve hwaccel tespiti (`vaapi`, `cuda`, `qsv`, `amf`, `videotoolbox`, `vulkan`), `VideoEngine` (`ProxyMode`, `HotDecoderPool`, `FrameBufferPool`), `AudioMixer` (48 kHz 10 sn pencereli ses önbelleği, `AudioBus` alt miksleri, klip DSP, lookahead limiter, hot-swap kurtarma), dalga formları, küçük resimler, proxy, sahne/sessizlik algılama, Whisper ve kayıt. |
+| `trim-render` | 11 karışım modu, vektör maskeler, `.cube` 3D LUT'lar, pişirilmiş 17×17×17 adjustment-layer eğri LUT'ları ve çift tamponlu PBO scope readback destekli özel OpenGL 3.3 / GLES 3.0 kompozitörü (`GpuCompositor`). |
+| `trim-export` | Yerel **prisM-Engine** MP4 dışa aktarımı (`prism_export.rs`), FFmpeg `-filter_complex` üretim hattı (`TimelineExporter`, `xfade`/`acrossfade` geçişleri, isteğe bağlı `-map_metadata 0`), `ExportRunner`, diske kalıcı `RenderQueue` (`render_queue.json`) ve EDL/FCPXML/OTIO değişimi. |
+| `trim-ui` | Alt yapılara bölünmüş `TrimApp` (`PlaybackState`, `MediaPipeline`, `TimelineToolState`, `MonitorUiState`, `DialogHub`, `ExportHub`, `PersistenceState`), `Kurgu`/`Renk`/`Ses` çalışma alanı düzenleri, zaman çizelgesi tuvali, monitörler, inspector (Çoklu Keyframe Eğri Grafiği), scope paneli, medya havuzu, TR/EN `i18n` ve diyaloglar (Snapshot Tarayıcısı dahil). |
 | `trim-app` | Masaüstü çalıştırılabilir dosya giriş noktası (`trim`), CLI bayrakları, pencere ayarları ve gömülü uygulama ikonu. |
 
 ```mermaid
 flowchart LR
-    Project["trim-project (.trim kaydet/yükle)"] --> Core["trim-core (Project / Timeline / Clip)"]
-    UI["trim-ui (TrimApp / Paneller)"] --> Commands["trim-commands (UndoStack)"]
+    Project["trim-project (.trim kaydet/yükle)"] --> Core["trim-core (Project / RationalTime / Clip)"]
+    UI["trim-ui (TrimApp / Çalışma Alanları)"] --> Commands["trim-commands (UndoStack)"]
     Commands --> Core
     Timeline["trim-timeline"] --> Commands
-    Core --> Media["trim-media (VideoEngine / AudioMixer)"]
-    Media --> GPU["trim-ui GpuCompositor (OpenGL FBO / CPU Fallback)"]
-    Core --> Export["trim-export (TimelineExporter / ExportRunner / RenderQueue)"]
-    Export --> FFmpeg["FFmpeg CLI"]
+    Core --> Media["trim-media (prisM-Engine + FFmpeg / AudioMixer)"]
+    Media --> GPU["trim-render GpuCompositor (OpenGL FBO / PBO / CPU Fallback)"]
+    Core --> Export["trim-export (prisM-Engine / TimelineExporter / RenderQueue)"]
+    Export --> NativeOrFFmpeg["prisM-Engine / FFmpeg CLI"]
 ```
 
-Daha ayrıntılı mimari açıklaması için [ARCHITECTURE.md](ARCHITECTURE.md) dosyasına bakabilirsiniz.
+Daha ayrıntılı mimari açıklaması için [ARCHITECTURE.md](ARCHITECTURE.md) ve [docs/CODEC_ROADMAP.md](docs/CODEC_ROADMAP.md) dosyalarına bakabilirsiniz.
 
 ## Yol Haritası
 
-[ROADMAP.md](ROADMAP.md) ve [docs/ANALIZ_RAPORU.md](docs/ANALIZ_RAPORU.md) dosyalarında izlenen planlı geliştirme başlıkları:
+[ROADMAP.md](ROADMAP.md) ve [docs/ROADMAP_GAPS.md](docs/ROADMAP_GAPS.md) içindeki temel mühendislik hedefleri tamamlanmıştır (`RationalTime`/`FrameRate`, `.otio` değişimi, 31 eylemli `KeymapConfig`, GPU adjustment-layer eğri LUT'ları, PBO readback, `HotDecoderPool`, `ProxyMode`, 10 sn pencereli ses önbelleği, `AudioBus` alt miksleri, `RenderQueue` kalıcılığı ve `Kurgu`/`Renk`/`Ses` çalışma alanı düzenleri). Devam eden başlıca çalışmalar:
 
-- **Özelleştirilebilir klavye kısayolları ve çakışma tespiti** (`ISSUE-001`): Yapılandırma dizininde saklanan kullanıcı kısayol haritaları.
-- **Wayland kesirli ölçekleme hizalaması** (`ISSUE-002`): `1.25x` / `1.5x` / `1.75x` ekranlarda fiziksel piksel kenetlenmesi.
-- **İçerik tabanlı disk önbelleği temizliği** (`ISSUE-008`): Disk üzerindeki küçük resim ve dalga formu önbelleklerinin boyut limitli temizliği.
-- **Eğriler ve HSL Qualifier için GPU shader geçişi**: Özel eğrilerin ve 3D HSL Qualifier işleminin CPU ön geçişinden GLSL fragment shader'ına taşınması.
-- **Ek kurgu araçları ve dışa aktarma paritesi**: Roll/Slide/Rate Stretch araçları, uzun projeler için bloklu (paged) PCM ses akışı ve Track Matte / HSL dışa aktarma paritesi.
+- **Yerel prisM-Engine genişletmesi** ([docs/CODEC_ROADMAP.md](docs/CODEC_ROADMAP.md)): Kalan karmaşık efekt/geçiş export yollarının ve ek codec'lerin kademeli olarak **prisM-Engine** + offscreen GPU motoruna taşınması.
+- **Wayland kesirli ölçekleme hizalaması** (`ISSUE-002`): `1.25x` / `1.5x` / `1.75x` ekranlarda bileşen bazlı fiziksel piksel kenetlenmesi.
+- **CI kapsam ve paketleme doğrulaması**: Otomatik `.deb`/`.rpm` konteyner kurulum testleri ve `cargo llvm-cov` kapsam kapıları.
 
 ## Sık Sorulan Sorular ve Sorun Giderme
 
@@ -367,11 +366,12 @@ triM/
     trim-app/        # Çalıştırılabilir dosya giriş noktası ve CLI bayrakları
     trim-commands/   # Geri alınabilir kurgu komutları ve UndoStack
     trim-core/       # Alan modelleri, matematik, renk, scope, maske, altyazı
-    trim-export/     # FFmpeg filtergraph, ExportRunner, RenderQueue, EDL/FCPXML
-    trim-media/      # VideoEngine, AudioMixer, FFmpeg/FFprobe, dalga formu, kayıt
+    trim-export/     # prisM-Engine yerel export, FFmpeg filtergraph, RenderQueue, EDL/FCPXML/OTIO
+    trim-media/      # prisM-Engine adaptörü, VideoEngine, AudioMixer, FFmpeg/FFprobe, kayıt
     trim-project/    # Proje kaydetme/yükleme, paketleme, otomatik kayıt/kurtarma
+    trim-render/     # OpenGL 3.3 / GLES 3.0 GpuCompositor, shader'lar, PBO readback
     trim-timeline/   # Oynatma kafası gezinme ve dalgalı kırpma/bölme yardımcıları
-    trim-ui/         # egui/eframe arayüzü, GpuCompositor, diyaloglar, i18n
+    trim-ui/         # egui/eframe arayüzü, çalışma alanları, diyaloglar, i18n
   docs/              # Dokümantasyon, kısayol rehberi, web sitesi varlıkları, ekran görüntüleri
   scripts/           # Linux paketleme betiği (deb, rpm, AppImage, tar.gz)
 ```
@@ -418,7 +418,8 @@ Yeni bir dil eklemek için:
 | [serde](https://serde.rs/) / `serde_json` | Proje ve tercih serileştirmesi | MIT / Apache-2.0 |
 | [uuid](https://github.com/uuid-rs/uuid) | Benzersiz klip, kanal ve medya kimlikleri | MIT / Apache-2.0 |
 | [thiserror](https://github.com/dtolnay/thiserror) / `log` / `env_logger` | Yapısal hata türleri ve günlükleme | MIT / Apache-2.0 |
-| [FFmpeg](https://ffmpeg.org/) | Harici medya çözümleme, filtreleme, donanım kodlama ve çoklama | LGPL / GPL |
+| [prisM-Engine](https://github.com/MOzcelik14/prisM-Engine) | Yerel Rust konteyner analizi, kare-kesin çözümleme ve MP4 dışa aktarma | MIT / MPL-2.0 |
+| [FFmpeg](https://ffmpeg.org/) | Geri dönüş (fallback) medya çözümleme, karmaşık filtreleme ve donanım kodlama | LGPL / GPL |
 
 ## İletişim
 

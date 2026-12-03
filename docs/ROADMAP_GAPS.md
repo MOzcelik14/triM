@@ -47,19 +47,19 @@ Toplam `crates/` altında 68.557 satır Rust kodu içinde 800 satırı aşan **2
 ### A. Düzenleme İşlevselliği (Faz 1)
 1. **Roll Trim ve Slide Trim (`Tamamlandı`):** `RollTrimCommand`, `SlideTrimCommand` ve export eşlik testleri eklendi (bkz. [FEATURE_MATRIX.md](FEATURE_MATRIX.md)).
 2. **Medya Havuzu Subclip Desteği (`Tamamlandı`):** `Subclip` modeli ve serileştirme testleri eklendi (bkz. [FEATURE_MATRIX.md](FEATURE_MATRIX.md)).
-3. **Timeline Keyframe Varsayılan Eğrisi & Çoklu-Keyframe Grafik (`Kısmi`):** `canvas/render.rs:1459` yeni eklenen keyframe'leri `Linear` olarak ekliyor; Inspector popup'ında eğri editörü var ancak zaman çizelgesi üzerinde veya genişletilmiş eğri panelinde çoklu keyframe eğrisi düzenlenemiyor.
+3. **Timeline Keyframe Varsayılan Eğrisi & Çoklu-Keyframe Grafik (`Tamamlandı`):** `inspector.rs` içinde `render_multi_keyframe_graph` çoklu keyframe eğri grafiği ve sürüklemeli değer düzenleme eklendi.
 4. **Multicam Timecode Senkronu (`Tamamlandı`):** `align_selected_clips_by_timecode` ve undo testleri eklendi (bkz. [FEATURE_MATRIX.md](FEATURE_MATRIX.md)).
-5. **Canlı Önizlemede Stabilizasyon (`Kısmi`):** Export'ta `deshake` var, ancak önizlemede stabilizasyon uyarısı/önizleme yolu yok.
+5. **Canlı Önizlemede Stabilizasyon (`Tamamlandı`):** `transform_cards.rs` içinde `stabilization_strength > 0.001` durumunda önizleme bilgi etiketi eklendi (export'ta `deshake` uygulanır).
 
 ### B. Performans (Faz 2)
-1. **Çok Katmanlı Kompozisyon:** 6 video track yazılım kompozisyonu şu an 640×360 cache-miss'te `15.80 ms/kare` (1080p için daha yüksek); profil (`perf`/flamegraph) alınıp 1080p hedefi ölçülmeli ve sıcak döngüler optimize edilmeli.
-2. **Donanım Decode Algılama & Fallback (`Tamamlandı`):** `crates/trim-media/src/ffmpeg.rs` içinde `probe_working_hwaccel()` ve `streamer.rs` içinde otomatik CPU fallback bağlandı.
-3. **Proxy / Önbellek Bellek Tavanı (`Kısmi`):** `rss_leak_test` ve byte-sınırlı LRU önbellek eklendi; yüksek çözünürlüklü kliplerde otomatik proxy kullanım eşiği hâlâ açık.
+1. **Çok Katmanlı Kompozisyon (`Güncellendi`):** `perf_bench` 6 track yazılım kompozisyonu `8.36 ms/kare` medyan (`100.0%` teslimat) ve `trim-render` `gpu_bench` (`0.20 µs/kare` uniforms, `0.207 ms/bake` LUT) ölçümleri `docs/benchmarks/baseline.md` içinde güncellendi.
+2. **Donanım Decode Algılama & Fallback (`Tamamlandı`):** `crates/trim-media/src/ffmpeg.rs` içinde `probe_working_hwaccel()` (`vaapi`, `cuda`, `qsv`, `amf`, `videotoolbox`, `vulkan`), `HotDecoderPool` ve `FrameBufferPool` bağlandı.
+3. **Proxy / Önbellek Bellek Tavanı (`Tamamlandı`):** `ProxyMode` (`Auto` ≥1440p / `Always` / `Off`), 10 sn pencereli `AudioMixer` önbelleği ve çift tamponlu PBO readback eklendi.
 4. **Benchmark Regresyon Koruması (`Tamamlandı`):** `scripts/bench-compare` eklendi.
 
 ### C. UX ve Erişilebilirlik (Faz 3)
 1. **Uzun İşlem İptal Tutarlılığı (`Tamamlandı`):** Export, Proxy ve arka plan `bg_task_cancel_flag` iptal desteği eklendi.
-2. **Çift Dilli (TR/EN) Arayüz & Kısayol Özelleştirme (`Kısmi`):** Durum çubuğu (`status_message`) atamaları `i18n` katmanına taşındı ve 12 temel `ShortcutAction` için `KeymapConfig`/`ShortcutsDialog` bağlantısı kuruldu; ancak `inspector` (~197) ve `canvas` (~26) metinleri hâlâ sabit Türkçe ve J/K/L, M, ok tuşları vb. sabit kısayol olarak kalıyor.
+2. **Çift Dilli (TR/EN) Arayüz & Kısayol Özelleştirme (`Tamamlandı`):** 31 eylemli `KeymapConfig`, durum çubuğu, `canvas/`, `toolbar.rs`, `scopes_panel.rs` ve `inspector/` TR/EN yerelleştirildi.
 3. **Erişilebilirlik (`accesskit` / HiDPI / Klavye Navigasyonu):** `egui` accesskit desteği değerlendirilip etkinleştirilmeli ve IME/ekran okuyucu sınırları belgelenmeli.
 4. **Onboarding / Boş Proje Durumu:** İlk açılışta örnek proje veya hızlı başlangıç rehberi akışı cilalanmalı.
 

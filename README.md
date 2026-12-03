@@ -6,7 +6,7 @@
 
 <h1>triM.</h1>
 
-<p>A lightweight, local-first non-linear desktop video editor built with Rust, egui, OpenGL, and FFmpeg.</p>
+<p>A lightweight, local-first non-linear desktop video editor built with Rust, egui, OpenGL, prisM-Engine, and FFmpeg.</p>
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/MOzcelik14/triM?style=flat-square&color=2f3542" alt="License" /></a>
@@ -39,7 +39,7 @@
 
 **triM.** is an open-source, non-linear video editor (NLE) for Linux and Windows developed in Rust. It is designed for creators, technical editors, and small teams who need a responsive desktop editing environment without subscriptions, cloud dependencies, or account requirements. All decoding, preview compositing, audio mixing, speech transcription, and final rendering run locally on the host machine.
 
-The application combines an immediate-mode desktop interface built with `egui` and `eframe`, an OpenGL 3.3 / GLES 3.0 framebuffer preview compositor (`glow`) with automatic CPU fallback, and an FFmpeg-backed media and export pipeline. Projects are stored in human-readable `.trim` JSON files with atomic saves, portable bundling, and crash recovery.
+The application combines an immediate-mode desktop interface built with `egui` and `eframe`, a dedicated OpenGL 3.3 / GLES 3.0 framebuffer preview compositor (`trim-render` / `glow` with PBO readback and automatic CPU fallback), and a hybrid **prisM-Engine** + FFmpeg media and export pipeline. Projects are stored in human-readable `.trim` JSON files with strict atomic saves (`.trim.bak` backup rotation), portable bundling, and versioned autosave snapshot recovery.
 
 **triM.** is developed as part of the **prisM. Suite** ecosystem alongside **steM.**, **beaM.**, and **draM.**.
 
@@ -49,7 +49,7 @@ The application combines an immediate-mode desktop interface built with `egui` a
 - **Multi-track editing with deterministic Undo/Redo**: Unlimited video and audio tracks, linked clip groups, compound and nested sequences, magnetic snapping, markers, and a bounded 200-step command stack.
 - **Color grading, scopes, and compositing**: Lift/Gamma/Gain color wheels, custom RGB/Luma spline curves, 6-vector HSL curves, 3D HSL qualifier, `.cube` 3D LUTs, Quad Scope (2x2), CIE 1931 chromaticity, split-screen wipe, vector masks, and 11 blend modes.
 - **Integrated audio DSP and capture**: 48 kHz stereo mixer with per-clip 6-band parametric EQ, compressor, limiter, de-esser, stereo pan, reverb/echo, master lookahead brickwall limiter, audio scrubbing, and built-in voiceover/screen recording.
-- **Hardware-aware FFmpeg export and interchange**: Preset-driven MP4/MOV/ProRes rendering with runtime encoder probing (NVENC, QSV, VAAPI, AMF, VideoToolbox, CPU), sequential render queue, YouTube/MP4 chapters, and CMX 3600 EDL / FCPXML import and export.
+- **Hardware-aware prisM-Engine + FFmpeg export and interchange**: Native zero-FFmpeg MP4/MOV/MKV probing, seeking, and plain MP4 export via **prisM-Engine**, paired with preset-driven FFmpeg rendering (NVENC, QSV, VAAPI, AMF, VideoToolbox, CPU), persistent sequential render queue (`render_queue.json`), YouTube/MP4 chapters, and CMX 3600 EDL (with Drop-Frame `;`), FCPXML v1.9 (`RationalTime`), and OpenTimelineIO (`.otio`) import/export.
 
 ## Features
 
@@ -281,36 +281,38 @@ Projects are saved wherever you choose as `.trim` JSON files. Using **Bundle Pro
 
 ## Architecture
 
-The workspace is organized into eight Rust crates with strict separation between core domain state, reversible commands, media decoding, FFmpeg export, and the desktop UI:
+The workspace is organized into nine Rust crates with strict separation between core domain state, reversible commands, media decoding, GPU compositing, export, and the desktop UI:
 
 | Crate | Responsibility |
 | :--- | :--- |
-| `trim-core` | Domain models (`Project`, `TimelineModel`, `Track`, `Clip`, `MediaItem`, `Marker`, `Sequence`), keyframe/Bezier math, color grading/scopes, masks, subtitles, interchange data builders, and path/preference utilities. |
-| `trim-commands` | `Command` trait, bounded `UndoStack`, and 30+ reversible editing and inspector commands. |
+| `trim-core` | Domain models (`Project`, `TimelineModel`, `Track`, `AudioBus`, `Clip`, `TransitionKind`, `MediaItem`, `Marker`, `Sequence`), `FrameRate`/`RationalTime`, keyframe/Bezier math, `color/` (`presets`, `curves_and_hsl`), masks, subtitles, EDL/FCPXML/OTIO interchange, 31-action `KeymapConfig`, `ProxyMode`, and `LruCache`. |
+| `trim-commands` | `Command` trait, bounded `UndoStack`, and 30+ reversible editing and inspector commands (including `RollTrimCommand` and `SlideTrimCommand`). |
 | `trim-timeline` | Playhead-centric edit point navigation and split/ripple-trim orchestration. |
-| `trim-project` | Atomic `.trim` save/load, portable project bundling, and `AutosaveManager` crash recovery. |
-| `trim-media` | FFmpeg/FFprobe binary resolution, metadata and MP4 PCM atom inspection, `VideoEngine` (multi-track `PlaybackStreamer`, `AsyncFrameDecoder`, LRU caches), `AudioMixer` (48 kHz PCM, persistent per-clip DSP, lookahead limiter), waveforms, thumbnails, proxies, scene/silence detection, Whisper, and capture. |
-| `trim-export` | FFmpeg `-filter_complex` pipeline builder (`TimelineExporter`), background `ExportRunner`, sequential `RenderQueue`, presets, and EDL/FCPXML parsers/generators. |
-| `trim-ui` | `eframe::App` interface (`TrimApp`), OpenGL `GpuCompositor`, timeline canvas, monitors, inspector, scopes panel, media bin, i18n, and dialogs. |
+| `trim-project` | Strict atomic `.trim` save/load with `.trim.bak` rotation, portable project bundling, and `AutosaveManager` versioned snapshot recovery. |
+| `trim-media` | **prisM-Engine** strangler adapter (`prism_backend.rs` for zero-FFmpeg probing/seeking), FFmpeg/FFprobe resolution & hwaccel probing (`vaapi`, `cuda`, `qsv`, `amf`, `videotoolbox`, `vulkan`), `VideoEngine` (`ProxyMode`, `HotDecoderPool`, `FrameBufferPool`), `AudioMixer` (48 kHz 10s windowed chunk cache, `AudioBus` submixes, per-clip DSP, lookahead limiter, hot-swap recovery), waveforms, thumbnails, proxies, scene/silence detection, Whisper, and capture. |
+| `trim-render` | Dedicated OpenGL 3.3 / GLES 3.0 preview compositor (`GpuCompositor`) with 11 blend modes, vector masks, `.cube` 3D LUTs, baked 17×17×17 adjustment-layer curve LUTs, and double-buffered PBO scope readback. |
+| `trim-export` | Native **prisM-Engine** MP4 export (`prism_export.rs`), FFmpeg `-filter_complex` pipeline builder (`TimelineExporter`, `xfade`/`acrossfade` transitions, optional `-map_metadata 0`), background `ExportRunner`, persistent `RenderQueue` (`render_queue.json`), presets, and EDL/FCPXML/OTIO interchange. |
+| `trim-ui` | Modular `TrimApp` (`PlaybackState`, `MediaPipeline`, `TimelineToolState`, `MonitorUiState`, `DialogHub`, `ExportHub`, `PersistenceState`), `Edit`/`Color`/`Audio` workspace layouts, timeline canvas, monitors, inspector (with Multi-Keyframe Graph Editor), scopes panel, media bin, TR/EN `i18n`, and dialogs (including Snapshot Browser). |
 | `trim-app` | Desktop executable entry point (`trim`), CLI flag handling, window options, and embedded application icon. |
 
 ```mermaid
 flowchart LR
-    Project["trim-project (.trim save/load)"] --> Core["trim-core (Project / Timeline / Clip)"]
-    UI["trim-ui (TrimApp / Panels)"] --> Commands["trim-commands (UndoStack)"]
+    Project["trim-project (.trim save/load)"] --> Core["trim-core (Project / RationalTime / Clip)"]
+    UI["trim-ui (TrimApp / Workspaces)"] --> Commands["trim-commands (UndoStack)"]
     Commands --> Core
     Timeline["trim-timeline"] --> Commands
-    Core --> Media["trim-media (VideoEngine / AudioMixer)"]
-    Media --> GPU["trim-ui GpuCompositor (OpenGL FBO / CPU Fallback)"]
-    Core --> Export["trim-export (TimelineExporter / ExportRunner / RenderQueue)"]
-    Export --> FFmpeg["FFmpeg CLI"]
+    Core --> Media["trim-media (prisM-Engine + FFmpeg / AudioMixer)"]
+    Media --> GPU["trim-render GpuCompositor (OpenGL FBO / PBO / CPU Fallback)"]
+    Core --> Export["trim-export (prisM-Engine / TimelineExporter / RenderQueue)"]
+    Export --> NativeOrFFmpeg["prisM-Engine / FFmpeg CLI"]
 ```
 
-For deeper architectural details, see [ARCHITECTURE.md](ARCHITECTURE.md) and the Architecture Decision Records in [docs/adr/](docs/adr/).
+For deeper architectural details, see [ARCHITECTURE.md](ARCHITECTURE.md), [docs/CODEC_ROADMAP.md](docs/CODEC_ROADMAP.md), and the Architecture Decision Records in [docs/adr/](docs/adr/).
 
 ### Documentation Index
 
 - **Feature Matrix**: [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md)
+- **Codec & Engine Roadmap**: [docs/CODEC_ROADMAP.md](docs/CODEC_ROADMAP.md)
 - **User Guide (TR)**: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 - **Benchmark Methodology**: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) & [docs/benchmarks/baseline.md](docs/benchmarks/baseline.md)
 - **Linux Integration & Packaging**: [docs/LINUX_INTEGRATION.md](docs/LINUX_INTEGRATION.md)
@@ -318,13 +320,11 @@ For deeper architectural details, see [ARCHITECTURE.md](ARCHITECTURE.md) and the
 
 ## Roadmap
 
-Upcoming engineering work tracked in [ROADMAP.md](ROADMAP.md) and [docs/ANALIZ_RAPORU.md](docs/ANALIZ_RAPORU.md) includes:
+Core engineering milestones from [ROADMAP.md](ROADMAP.md) and [docs/ROADMAP_GAPS.md](docs/ROADMAP_GAPS.md) are complete (`RationalTime`/`FrameRate`, `.otio` interchange, 31-action `KeymapConfig`, GPU adjustment-layer curve LUTs, PBO readback, `HotDecoderPool`, `ProxyMode`, 10s windowed audio cache, `AudioBus` submixes, `RenderQueue` persistence, and `Edit`/`Color`/`Audio` workspace layouts). Ongoing work focuses on:
 
-- **Customizable keybindings and conflict detection** (`ISSUE-001`): Serializable user keymaps stored under the config directory.
-- **Wayland fractional scaling alignment** (`ISSUE-002`): Physical-pixel snapping for `1.25x` / `1.5x` / `1.75x` displays.
-- **Content-addressed disk cache eviction** (`ISSUE-008`): Automatic size-bounded cleanup of on-disk thumbnails and waveforms.
-- **GPU shader migration for Curves and HSL Qualifier**: Moving custom curves and 3D HSL qualifier from CPU pre-pass into GLSL fragment shaders.
-- **Additional editing tools and export parity**: Roll/Slide/Rate Stretch tools, paged audio PCM streaming for multi-hour timelines, and Track Matte / HSL export parity.
+- **Native prisM-Engine expansion** ([docs/CODEC_ROADMAP.md](docs/CODEC_ROADMAP.md)): Gradually replacing remaining FFmpeg subprocess paths (complex transitions/effects, H.265/ProRes, audio DSP export) with native **prisM-Engine** codecs and offscreen GPU rendering.
+- **Wayland fractional scaling alignment** (`ISSUE-002`): Per-widget physical-pixel snapping for `1.25x` / `1.5x` / `1.75x` displays.
+- **CI coverage & packaging verification**: Automated `.deb`/`.rpm` container install checks and `cargo llvm-cov` line coverage gates.
 
 ## FAQ and Troubleshooting
 
@@ -375,11 +375,12 @@ triM/
     trim-app/        # Binary entry point and CLI flags
     trim-commands/   # Reversible editing commands and UndoStack
     trim-core/       # Domain models, math, color, scopes, masks, subtitles
-    trim-export/     # FFmpeg filtergraph, ExportRunner, RenderQueue, EDL/FCPXML
-    trim-media/      # VideoEngine, AudioMixer, FFmpeg/FFprobe, waveforms, capture
+    trim-export/     # prisM-Engine native export, FFmpeg filtergraph, RenderQueue, EDL/FCPXML/OTIO
+    trim-media/      # prisM-Engine backend, VideoEngine, AudioMixer, FFmpeg/FFprobe, capture
     trim-project/    # Project persistence, bundling, autosave/recovery
+    trim-render/     # OpenGL 3.3 / GLES 3.0 GpuCompositor, shaders, PBO readback
     trim-timeline/   # Playhead edit point and ripple/split helpers
-    trim-ui/         # egui/eframe interface, GpuCompositor, dialogs, i18n
+    trim-ui/         # egui/eframe interface, workspaces, dialogs, i18n
   docs/              # Documentation, shortcuts guide, website assets, screenshots
   scripts/           # Linux packaging script (deb, rpm, AppImage, tar.gz)
 ```
@@ -426,7 +427,8 @@ To add a new language:
 | [serde](https://serde.rs/) / `serde_json` | Project and preferences serialization | MIT / Apache-2.0 |
 | [uuid](https://github.com/uuid-rs/uuid) | Unique clip, track, and media identifiers | MIT / Apache-2.0 |
 | [thiserror](https://github.com/dtolnay/thiserror) / `log` / `env_logger` | Structured error types and logging | MIT / Apache-2.0 |
-| [FFmpeg](https://ffmpeg.org/) | External media decoding, filtering, hardware encoding, and muxing | LGPL / GPL |
+| [prisM-Engine](https://github.com/MOzcelik14/prisM-Engine) | Native Rust container probing, frame-accurate decoding, and MP4 export | MIT / MPL-2.0 |
+| [FFmpeg](https://ffmpeg.org/) | Fallback media decoding, complex filtering, hardware encoding, and muxing | LGPL / GPL |
 
 ## Contact
 

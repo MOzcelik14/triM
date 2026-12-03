@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>triM — Masaüstü Video Düzenleyici</title>
-  <meta name="description" content="Rust ile yazılmış, egui arayüzlü, sistemdeki FFmpeg araçlarını kullanan, 13 MB boyutunda hafif ve yerel masaüstü video düzenleyicisi.">
+  <meta name="description" content="Rust ile yazılmış, egui ve OpenGL arayüzlü, prisM-Engine ve FFmpeg hibrit motorlu hafif ve yerel masaüstü video düzenleyicisi.">
   <meta name="author" content="Murat Özçelik">
   <link rel="canonical" href="https://mozcelik14.github.io/triM/">
   
@@ -13,7 +13,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="triM">
   <meta property="og:title" content="triM — Masaüstü Video Düzenleyici">
-  <meta property="og:description" content="Rust ile yazılmış, FFmpeg tabanlı, 13 MB boyutunda bağımsız yerel masaüstü video düzenleyicisi.">
+  <meta property="og:description" content="Rust ile yazılmış, prisM-Engine + FFmpeg hibrit motorlu bağımsız yerel masaüstü video düzenleyicisi.">
   <meta property="og:url" content="https://mozcelik14.github.io/triM/">
   <meta property="og:image" content="https://mozcelik14.github.io/triM/assets/screenshots/workspace.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -52,7 +52,7 @@
         <div class="hero-tagline" data-i18n="hero_tag">prisM. Suite Ekosisteminin Parçası · Masaüstü Video Düzenleyici</div>
         <h1 data-i18n="hero_title">Hafif, yerel ve doğrudan.</h1>
         <p class="hero-description" data-i18n="hero_desc">
-          triM., prisM. Suite ekosisteminin bir parçası olarak geliştirilen; arayüzü egui ile doğrudan çizilen, medya çözümleme ve kodlama için FFmpeg kullanan hafif ve yerel bir masaüstü video düzenleyicisidir. Tarayıcı motoru, Electron veya bulut bağımlılığı içermez.
+          triM., prisM. Suite ekosisteminin bir parçası olarak geliştirilen; arayüzü egui ile doğrudan çizilen, yerel prisM-Engine + FFmpeg hibrit medya motoruyla çalışan hafif ve yerel bir masaüstü video düzenleyicisidir. Tarayıcı motoru, Electron veya bulut bağımlılığı içermez.
         </p>
         <div class="hero-actions">
           <a class="button button-primary" href="#installation" data-i18n="btn_download">Sürümleri İndir ↘</a>
@@ -272,7 +272,7 @@ install -m 0755 target/release/trim ~/.local/bin/trim</div>
         <div class="section-header">
           <div class="section-label" data-i18n="sec_arch">Mimari ve Tasarım Kararları</div>
           <h2 data-i18n="sec_arch_heading">Modüler Rust Mimarisi</h2>
-          <p class="section-intro" data-i18n="sec_arch_sub">triM, sorumlulukların ayrıldığı 8 bağımsız Cargo crate'inden oluşur.</p>
+          <p class="section-intro" data-i18n="sec_arch_sub">triM, sorumlulukların ayrıldığı 9 bağımsız Cargo crate'inden oluşur.</p>
         </div>
 
         <div class="table-responsive">
@@ -284,13 +284,14 @@ install -m 0755 target/release/trim ~/.local/bin/trim</div>
               </tr>
             </thead>
             <tbody>
-              <tr><td><code>trim-core</code></td><td data-i18n="arch_core">Zaman hesabı, klip, kanal, proje modelleri ve bellek sınırları (LruCache)</td></tr>
+              <tr><td><code>trim-core</code></td><td data-i18n="arch_core">RationalTime zaman hesabı, klip, AudioBus, EDL/FCPXML/OTIO, 31 eylemli KeymapConfig ve LruCache</td></tr>
               <tr><td><code>trim-commands</code></td><td data-i18n="arch_commands">Geri alınabilir (Undo/Redo) komut nesneleri ve komut yığını</td></tr>
               <tr><td><code>trim-timeline</code></td><td data-i18n="arch_timeline">Zaman çizgisi kurgu algoritmaları, kesim noktası tespiti</td></tr>
-              <tr><td><code>trim-project</code></td><td data-i18n="arch_project">Atomik dosya kaydetme (.trim), otomatik yedekleme ve kurtarma</td></tr>
-              <tr><td><code>trim-media</code></td><td data-i18n="arch_media">FFmpeg alt süreç yöneticisi, asenkron kare çözümleme, PCM ses mikseri</td></tr>
-              <tr><td><code>trim-export</code></td><td data-i18n="arch_export">FFmpeg filtergraph derleyicisi, EDL ve FCPXML aktarımı</td></tr>
-              <tr><td><code>trim-ui</code></td><td data-i18n="arch_ui">egui arayüzü, zaman çizgisi çizimi, monitörler ve denetçi paneli</td></tr>
+              <tr><td><code>trim-project</code></td><td data-i18n="arch_project">Atomik dosya kaydetme (.trim / .trim.bak), otomatik snapshot ve kurtarma</td></tr>
+              <tr><td><code>trim-media</code></td><td data-i18n="arch_media">prisM-Engine yerel adaptörü, HotDecoderPool, 10 sn pencereli PCM ses mikseri ve FFmpeg fallback</td></tr>
+              <tr><td><code>trim-render</code></td><td data-i18n="arch_render">OpenGL 3.3 / GLES 3.0 GPU kompozitörü, 3D LUT pişirme ve çift tamponlu PBO readback</td></tr>
+              <tr><td><code>trim-export</code></td><td data-i18n="arch_export">prisM-Engine yerel MP4 export, FFmpeg filtergraph, kalıcı RenderQueue, EDL/FCPXML/OTIO</td></tr>
+              <tr><td><code>trim-ui</code></td><td data-i18n="arch_ui">Modüler TrimApp, Kurgu/Renk/Ses düzenleri, Çoklu-Keyframe Grafiği ve Snapshot Tarayıcısı</td></tr>
               <tr><td><code>trim-app</code></td><td data-i18n="arch_app">Masaüstü çalıştırılabilir ikili giriş noktası</td></tr>
             </tbody>
           </table>
@@ -307,8 +308,8 @@ install -m 0755 target/release/trim ~/.local/bin/trim</div>
         </div>
 
         <ol class="limitations-list">
-          <li><strong data-i18n="limits_1_title">Önizleme Çözünürlüğü:</strong> <span data-i18n="limits_1_desc">Zaman çizgisi önizlemesi CPU üzerinde ölçeklenerek 640x360 çözünürlükte işlenir ve OpenGL dokusu olarak yüklenir. Çok sayıda eşzamanlı katman içeren sahnelerde CPU kullanımı artabilir.</span></li>
-          <li><strong data-i18n="limits_2_title">Alt Süreç Tabanlı Medya Hattı:</strong> <span data-i18n="limits_2_desc">C kütüphanelerini doğrudan bağlamak yerine sistemdeki FFmpeg izole bir alt süreç olarak çalıştırılır. Bu tercih arayüz çökmesini önler; ancak uzun GOP aralığına sahip dosyalarda ilk arama sırasında 15-40 ms civarında gecikme olabilir. Akıcı kurgu için proxy modu önerilir.</span></li>
+          <li><strong data-i18n="limits_1_title">Önizleme Çözünürlüğü:</strong> <span data-i18n="limits_1_desc">Zaman çizgisi önizlemesi 640x360 çözünürlükte OpenGL 3.3 / GLES 3.0 GPU kompozitöründe (trim-render) işlenir; donanım OpenGL yoksa CPU'ya geri düşer. 4K medyalar için Auto (≥1440p) Akıllı Proxy önerilir.</span></li>
+          <li><strong data-i18n="limits_2_title">Hibrit Medya Hattı (prisM-Engine + FFmpeg):</strong> <span data-i18n="limits_2_desc">Desteklenen MP4/MOV/MKV akışları prisM-Engine ile süreç açmadan yerel olarak analiz edilir, aranır ve dışa aktarılır; karmaşık filtreler ve ek formatlar için izole FFmpeg alt süreci fallback olarak devreye girer.</span></li>
           <li><strong data-i18n="limits_3_title">Platform Kapsamı:</strong> <span data-i18n="limits_3_desc">Mikrofonla ses kaydı (Voiceover) ve ekran kaydı şu anda Linux'a özgüdür. Windows derlemesinde temel ses oynatımı ffplay üzerinden çalışır; doğrudan mikrofon kaydı henüz Windows'ta desteklenmemektedir.</span></li>
           <li><strong data-i18n="limits_4_title">Renk Derinliği:</strong> <span data-i18n="limits_4_desc">Önizleme 8-bit sRGB alanında çalışır. 10-bit HDR kaynak medyalar önizleme sırasında 8-bite indirgenir; nihai render FFmpeg motoru üzerinden tam bit derinliğinde dışa aktarılır.</span></li>
         </ol>

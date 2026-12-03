@@ -2,6 +2,33 @@
 
 All notable changes to **triM.** are documented in this file.
 
+## [Unreleased] — prisM-Engine Integration (`feat/prism-engine-integration`)
+
+### Native Media Engine Strangler Integration
+- **Zero-FFmpeg Media Probing, Seeking & Plain MP4 Export**: Integrated **prisM-Engine** (`media-core`, `media-audio`, `media-video`, `media-codecs`, `media-engine`) via `crates/trim-media/src/prism_backend.rs` and `crates/trim-export/src/prism_export.rs`, with automatic FFmpeg fallback for unsupported formats or complex filtergraphs.
+- **Native Export Filters**: Added native `prisM-Engine` support for crop, temperature/tint, saturation, gamma, and playback speed in `prism_export.rs`.
+- **Native Thumbnails & Synthetic Fixtures**: Decoded and scaled image thumbnails natively via the `image` crate, and switched `seek_decoder_test.rs` to generate synthetic MP4 test fixtures natively via `prisM-Engine`.
+
+## [2026.11.3] - 2026-11-28
+
+### Engineering Hardening, Professional Workflow, 4K Performance & Ecosystem
+- **Data Integrity & Modular Architecture**: Removed non-atomic `File::create` fallback in `write_atomic` with `.trim.bak` backup rotation (`trim-project`); enforced fail-closed `SHA256SUMS.txt` verification in `install.sh` (`--allow-unverified` opt-out); split `color.rs`, `audio.rs`, and `TrimApp` into modular sub-structs (`PlaybackState`, `MediaPipeline`, `TimelineToolState`, `MonitorUiState`, `DialogHub`, `ExportHub`, `PersistenceState`); raised CI coverage gate to `--fail-under-lines 50`.
+- **Rational Time & Broadcast Precision**: Added `FrameRate` and `RationalTime` (`trim-core/src/time.rs`) with SMPTE Drop-Frame (`;`) EDL & FCPXML (`1001/30000s`, `tcFormat="DF"`) precision and `proptest` round-trip verification across 23.976–60 fps.
+- **GPU Parity, Full Shortcuts & UI Polish**: Baked adjustment-layer `custom_curves`/`hsl_curves`/`hsl_qualifier` into a 17×17×17 3D LUT in `trim-render` (`gpu_bench.rs` added); expanded `KeymapConfig` (`ShortcutAction`) from 12 to 31 actions; localized `canvas/`, `toolbar.rs`, `scopes_panel.rs`, and `inspector/` to TR/EN; added Multi-Keyframe Graph Editor and Autosave Snapshot Browser.
+- **4K Workflow & Audio Resilience**: Added `QSV`/`AMF`/`VideoToolbox` hwaccel probing, 4-slot LRU `HotDecoderPool`, `FrameBufferPool` reuse, `ProxyMode` (`Auto` ≥1440p / `Always` / `Off`), double-buffered OpenGL PBO (`PIXEL_PACK_BUFFER`) scope readback, 10-second windowed `AudioMixer` PCM chunk caching, and `AudioStreamPlayer` hot-swap recovery (`Reset Audio Device`).
+- **Interchange, Transitions, Buses & Persistence**: Added pure-Rust OpenTimelineIO (`.otio`) reader/writer, `ExportPreset::preserve_metadata` (`-map_metadata 0`), `TransitionKind` `xfade`/`acrossfade` parity, `AudioBus` submix routing (`Master`/`Dialogue`/`Music`/`Sfx`), atomic `RenderQueue` persistence (`render_queue.json`), and `Edit`/`Color`/`Audio` workspace layouts.
+
+## [2026.11.2] - 2026-11-28
+
+### Shortcut Editor Hardening & Status Bar i18n
+- Localized all remaining formatted status messages (`project_io.rs`, `top_header.rs`, `screen_record_dialog.rs`) and `ShortcutAction::label()` strings via `i18n.rs`.
+- Added `KeymapConfig` round-trip, conflict resolution, and corrupt/empty fallback tests, plus `log::warn!` diagnostics for `save_to_path` errors.
+
+## [2026.11.1] - 2026-11-28
+
+### Interactive Keymap Editor
+- Added interactive keybinding editor (`F1`), profile presets (`Default`, `Premiere`, `DaVinci`, `FinalCut`), conflict resolution, and `$XDG_CONFIG_HOME/trim/keybindings.json` persistence.
+
 ## [2.5.5] - 2026-11-24
 
 ### Media Accuracy, Process Ownership, Honest Benchmarking & UI Polish

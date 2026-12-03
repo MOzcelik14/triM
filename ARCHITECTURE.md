@@ -1,6 +1,6 @@
 # triM Architecture Specification
 
-`triM` is a non-linear video editor (NLE) written in Rust (2021 edition). It renders its user interface directly via immediate-mode `egui`/`eframe` over an OpenGL (`glow`) backend on Wayland/X11, and offloads media decoding, audio mixing, waveform generation, thumbnail extraction, and rendering pipelines to isolated background worker threads and `ffmpeg` / `pw-cat` subprocesses.
+`triM` is a non-linear video editor (NLE) written in Rust (2021 edition). It renders its user interface directly via immediate-mode `egui`/`eframe` over an OpenGL (`glow`) backend on Wayland/X11/Windows/macOS, composites preview frames on the GPU (`trim-render`) with automatic CPU fallback, and delegates media decoding, audio mixing, waveform generation, thumbnail extraction, and export to isolated background worker threads powered natively by **prisM-Engine** (`prism_backend.rs` / `prism_export.rs`) with automatic `ffmpeg`/`ffprobe`/`pw-cat` subprocess fallback.
 
 ---
 
@@ -28,8 +28,8 @@ The UI render loop (`eframe::App::update`) executes strictly on the main thread 
 |    (Capacity: 300 decoded preview frames, incremental LRU eviction)               |
 |  * VideoFrameDecoder.frame_cache: LruCache<(String, u64), RgbaImage>              |
 |    (Capacity: 150 scrub frames)                                                   |
-|  * AudioMixer.pcm_cache: LruCache<String, Vec<f32>>                               |
-|    (Capacity: 256 entries / Hard ceiling: 512 MB raw f32 PCM samples)             |
+|  * AudioMixer.pcm_cache: LruCache<String, PcmAudioBuffer> (48 kHz [i16; 2] 10s chunks) |
+|    (Byte-bounded LRU: default 512 MB / configurable; 10s windowed chunk keys)        |
 |  * WaveformGenerator.cache: Arc<Mutex<HashMap<String, Arc<WaveformData>>>>        |
 +-----------+-----------------------+----------------------------+------------------+
             ^                       ^                            ^
@@ -39,16 +39,22 @@ The UI render loop (`eframe::App::update`) executes strictly on the main thread 
 |                                                                                   |
 |  +--------------------+  +------------------------+  +-------------------------+  |
 |  | Waveform Worker    |  | PlaybackStreamer &     |  | Thumbnail Worker &      |  |
-|  | Thread             |  | AsyncFrameDecoder      |  | Export / Proxy Workers  |  |
+|  | Thread             |  | HotDecoderPool (LRU 4) |  | Export / Proxy Workers  |  |
 |  +---------+----------+  +-----------+------------+  +------------+------------+  |
 |            |                         |                            |               |
 |            v                         v                            v               |
 |  +-----------------------------------------------------------------------------+  |
+|  | NATIVE MEDIA LAYER (prisM-Engine: media-core/audio/video/codecs/engine)     |  |
+|  |  * Zero-FFmpeg probe, seek, and plain MP4 export for supported codecs       |  |
+|  +-----------------------------------------------------------------------------+  |
+|            | (automatic fallback for unsupported formats / complex FX)            |
+|            v                                                                      |
+|  +-----------------------------------------------------------------------------+  |
 |  | RAII SUBPROCESS LAYER (trim-media::ffmpeg::ChildGuard)                      |  |
 |  |                                                                             |  |
-|  |  * ffmpeg (rawvideo RGBA pipe, f32le PCM pipe, filter_complex export)       |  |
+|  |  * ffmpeg (rawvideo RGBA pipe, s16le PCM pipe, filter_complex export)       |  |
 |  |  * ffprobe (JSON stream/container metadata inspection)                      |  |
-|  |  * pw-cat / aplay / paplay (low-latency PCM audio output stream)            |  |
+|  |  * pw-cat / paplay / aplay / ffplay (low-latency PCM audio with hot-swap)   |  |
 |  |  * Drop implementation guarantees SIGKILL + wait() reaping on scope exit    |  |
 |  +-----------------------------------------------------------------------------+  |
 +-----------------------------------------------------------------------------------+
@@ -58,16 +64,16 @@ The UI render loop (`eframe::App::update`) executes strictly on the main thread 
 
 ## 2. Workspace Crate Responsibilities
 
-The workspace consists of 8 crates arranged in a strict directed acyclic dependency graph (DAG):
+The workspace consists of 9 crates arranged in a strict directed acyclic dependency graph (DAG), enforced in CI by `scripts/check-boundaries`:
 
 ### `trim-core`
 - **Role:** Foundational data structures, domain models, and zero-dependency utilities.
-- **Contents:** `Project`, `Timeline`, `Track` (`Video` / `Audio`), `Clip`, `MediaItem`, `KeyframeTrack`, `Marker`, subtitle parsers (`SRT`/`VTT`), XDG path resolution, timecode arithmetic, and the arena-backed `LruCache<K, V>`.
+- **Contents:** `Project`, `Timeline`, `Track` (`Video` / `Audio`, `AudioBus` submix routing, `AudioBusGains`), `Clip` (`TransitionKind`), `MediaItem`, `KeyframeTrack` (`Interpolation` curves), `Marker`, `color/` (`presets.rs`, `curves_and_hsl.rs`), `time.rs` (`FrameRate`, `RationalTime`, SMPTE Drop-Frame/NDF timecodes), `interchange.rs` (EDL, FCPXML, OpenTimelineIO `.otio`, YouTube/FFmetadata chapters), `keymap.rs` (31-action `KeymapConfig`), `preferences.rs` (`ProxyMode`), subtitle parsers (`SRT`/`VTT`), XDG path resolution, and the arena-backed `LruCache<K, V>`.
 - **Constraints:** Contains no UI, subprocess, or hardware I/O logic. All state types implement `serde::Serialize` and `serde::Deserialize`.
 
 ### `trim-commands`
 - **Role:** Deterministic state mutation and Undo/Redo history management.
-- **Contents:** `Command` trait (`execute`, `undo`, `description`), `CommandHistory` stack, and concrete command implementations (`AddClipCommand`, `MoveClipCommand`, `SplitClipCommand`, `RippleDeleteCommand`, `ChangeClipSpeedCommand`, etc.).
+- **Contents:** `Command` trait (`execute`, `undo`, `description`), `CommandHistory` stack, and concrete command implementations (`AddClipCommand`, `MoveClipCommand`, `SplitClipCommand`, `RippleDeleteCommand`, `RollTrimCommand`, `SlideTrimCommand`, `ChangeClipSpeedCommand`, etc.).
 - **Constraints:** Operates exclusively on `&mut trim_core::project::Project`. Every user-initiated timeline or inspector edit is encapsulated as a reversible command.
 
 ### `trim-timeline`
@@ -77,33 +83,36 @@ The workspace consists of 8 crates arranged in a strict directed acyclic depende
 
 ### `trim-project`
 - **Role:** Project persistence, crash recovery, and portable archiving.
-- **Contents:** JSON project serialization (`.trim`), atomic autosave file management, crash recovery lockfiles, and portable project bundling (copying referenced media assets into a self-contained directory).
+- **Contents:** JSON project serialization (`.trim`), strict atomic writes with `.trim.bak` backup rotation (`write_atomic`), versioned `.autosave.trim` snapshot management (`AutosaveManager::list_snapshots`), crash recovery lockfiles, and portable project bundling.
 - **Constraints:** Depends on `trim-core`.
 
 ### `trim-media`
-- **Role:** Subprocess orchestration, media decoding, audio synthesis, and background analysis workers.
+- **Role:** Native **prisM-Engine** media integration, subprocess orchestration, audio DSP/mixing, and background analysis workers.
 - **Contents:**
-  - `ffmpeg.rs`: Binary resolution (`ffmpeg`, `ffprobe`), portable binary detection, and `ChildGuard`.
-  - `video.rs`: `VideoEngine`, `PlaybackStreamer`, `ReversePlaybackStreamer`, `AsyncFrameDecoder`, software compositing (Chroma Key, 3-Way Color Wheels, bilinear scaling, alpha blending).
-  - `audio.rs`: `AudioMixer` (3-band biquad EQ, pitch-preserving tempo scaling, stereo panning, fade envelopes) and `AudioStreamPlayer`.
-  - `thumbnail.rs` & `waveform.rs`: Asynchronous worker queues for visual asset generation.
-  - `proxy.rs`, `scene_detect.rs`, `silence_detect.rs`, `transcribe.rs`, `voiceover.rs`: Background media processing pipelines.
+  - `prism_backend.rs`: Strangler-pattern adapter to `prisM-Engine` (`media-core`, `media-audio`, `media-video`, `media-codecs`, `media-engine`) for zero-FFmpeg container probing (`MP4`/`MOV`/`MKV`/`WebM`) and frame-accurate seeking.
+  - `ffmpeg.rs`: Binary resolution (`ffmpeg`, `ffprobe`), runtime hwaccel probing (`vaapi`, `cuda`, `qsv`, `amf`, `videotoolbox`, `vulkan`), `ChildGuard`, and `TrackedChildPool`.
+  - `video/` (`mod.rs`, `engine.rs`, `streamer.rs`, `compositor.rs`, `lut.rs`): `VideoEngine` (`ProxyMode`), `PlaybackStreamer`, `ReversePlaybackStreamer`, `PersistentSeekDecoder`, 4-slot LRU `HotDecoderPool`, `FrameBufferPool`, and software compositing fallback.
+  - `audio/` (`mod.rs`, `mixer.rs`, `player.rs`, `worker.rs`): 48 kHz 16-bit stereo `AudioMixer` with 10-second windowed chunk caching, `AudioBus` submix routing, 6-band EQ, lookahead brickwall limiter, and `AudioStreamPlayer` with automatic hot-swap device recovery.
+  - `thumbnail.rs`, `waveform.rs`, `proxy.rs`, `scene_detect.rs`, `silence_detect.rs`, `transcribe.rs`, `voiceover.rs`, `screen_record.rs`: Background media processing pipelines.
+
+### `trim-render`
+- **Role:** Hardware-accelerated OpenGL 3.3 / GLES 3.0 preview compositor.
+- **Contents:** `GpuCompositor` (`lib.rs`, `shaders.rs`, `uniforms.rs`) supporting multi-layer affine transforms, 11 blend modes, vector masks, Chroma Key, Lift/Gamma/Gain color wheels, `.cube` 3D LUTs, baked 17×17×17 3D LUTs for adjustment-layer custom/HSL curves, and double-buffered OpenGL `PIXEL_PACK_BUFFER` (PBO) DMA readback for real-time scopes.
 
 ### `trim-export`
-- **Role:** Offline rendering and NLE interchange format generation.
+- **Role:** Offline rendering, persistent render queue, and NLE interchange parsing/generation.
 - **Contents:**
-  - `filtergraph.rs`: Compiles `trim-core::Project` timelines into `ffmpeg -filter_complex` graphs (overlay chains, `drawtext`, `colorkey`, `lut3d`, `loudnorm`, keyframe expressions) and parses real-time `ffmpeg -progress pipe:1` output.
-  - `edl.rs` & `fcpxml.rs`: CMX 3600 EDL and Final Cut Pro X FCPXML v1.9 exporters.
+  - `prism_export.rs`: Native MP4 export path via `prisM-Engine` (`ExportSession`) for plain single/multi-clip cuts without spawning FFmpeg.
+  - `filtergraph/`: Compiles complex `trim-core::Project` timelines into `ffmpeg -filter_complex` graphs (including `xfade`/`acrossfade` transition parity and optional `-map_metadata 0` preservation) and parses `ffmpeg -progress pipe:1`.
+  - `queue.rs`: Sequential `RenderQueue` with atomic `render_queue.json` disk persistence.
+  - `edl.rs` & `fcpxml.rs`: CMX 3600 EDL, FCPXML v1.9, and OpenTimelineIO (`.otio`) interchange support.
 
 ### `trim-ui`
 - **Role:** Immediate-mode GUI state machine and OpenGL texture presentation.
 - **Contents:**
-  - `app.rs`: Core `TrimApp` state struct, monitor presentation, and `eframe::App` implementation.
-  - `app/playback.rs`: Transport control, shuttle speed state, non-blocking frame polling.
-  - `app/project_io.rs`: File dialogs, project load/save/bundle handlers, export triggers.
-  - `app/media_actions.rs`: Media import, proxy toggling, AI transcription/cut dispatchers.
-  - `app/timeline_actions.rs`: Track routing (`resolve_default_target_tracks`), clip linking, ripple deletion, monitor text overlay manipulation.
-  - Widget modules: `canvas.rs`, `inspector.rs`, `media_bin.rs`, `monitor.rs`, `ruler.rs`, `toolbar.rs`, `track_header.rs`, `transport.rs`, `vu_meter.rs`, `color_wheel.rs`, `dialogs.rs`.
+  - `app.rs`: `TrimApp` organized into modular sub-structs (`PlaybackState`, `MediaPipeline`, `TimelineToolState`, `MonitorUiState`, `DialogHub`, `ExportHub`, `PersistenceState`, `BackgroundTaskHub`, `PasteAttributesState`) plus `WorkspaceLayout` (`Edit`, `Color`, `Audio`).
+  - `app/`: `playback.rs`, `project_io.rs`, `media_actions.rs`, `timeline_actions/`, `dialogs_dispatch.rs`, `background_poll.rs`, `shortcuts.rs`, `top_header.rs`, `timeline_panel.rs`, `side_panels.rs`.
+  - Localized (`i18n.rs` TR/EN) widgets & dialogs: `canvas/`, `inspector/` (including Multi-Keyframe Graph Editor), `media_bin/`, `monitor/`, `scopes_panel.rs`, `toolbar.rs`, and `dialogs/` (including `RecoveryDialog` snapshot browser).
 
 ### `trim-app`
 - **Role:** Binary entrypoint (`trim`).
@@ -120,10 +129,9 @@ Unbounded caching of decoded video frames and raw PCM audio buffers rapidly exha
    - Provides $O(1)$ insertion, lookup, promotion, and least-recently-used eviction.
    - Supports dual bounds: maximum entry count (`max_entries`) and maximum cumulative byte size (`max_bytes`).
 
-2. **PCM Audio Cache Ceiling (512 MB):**
-   - `AudioMixer.pcm_cache` decodes source audio streams into stereo 44.1 kHz `f32` buffers (`4 bytes * 2 channels * 44100 Hz ≈ 352.8 KB/sec`).
-   - Each entry's byte footprint (`samples.len() * std::mem::size_of::<f32>()`) is tracked upon insertion.
-   - When total cached PCM data exceeds `MAX_PCM_CACHE_BYTES` (`512 * 1024 * 1024` bytes), the least recently accessed audio buffers are automatically evicted before new allocations occur.
+2. **Windowed PCM Audio Cache Ceiling (512 MB default):**
+   - `AudioMixer.pcm_cache` decodes source audio streams into 10-second chunks (`AUDIO_CHUNK_SECS = 10.0`) of 48 kHz 16-bit stereo PCM (`[i16; 2]`, `~1.92 MB` per 10s chunk) keyed by `"<path>#chunk:<idx>"`, keeping long-form playback RAM usage bounded.
+   - Each entry's byte footprint (`samples.len() * 4`) is tracked upon insertion; when total cached PCM data exceeds `max_bytes` (default `512 MB`, configurable via Preferences), the least recently accessed chunks are evicted.
 
 3. **Incremental Video Frame Eviction:**
    - `VideoEngine.frame_cache` stores `Arc<RgbaImage>` preview frames (640x360 RGBA = ~921.6 KB per frame) capped at 300 entries (~276 MB max).
