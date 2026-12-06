@@ -1331,7 +1331,14 @@ mod tests {
             .arg(&mp4_path)
             .output()
             .expect("ffmpeg oracle fixture");
-        assert!(out.status.success(), "ffmpeg fixture failed");
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("Unknown encoder") || stderr.contains("Encoder not found") {
+                eprintln!("skipping ffmpeg oracle test (missing encoder in ffmpeg): {stderr}");
+                return;
+            }
+            panic!("ffmpeg fixture failed: {stderr}");
+        }
 
         let probe = probe_media_prism(&mp4_path)
             .expect("probe")
