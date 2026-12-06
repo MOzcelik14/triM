@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 use media_audio::{convert_audio_frame, AudioFrame, ChannelLayout, SampleFormat, SampleLayout};
 use media_codecs::DecodedFrame;
 use media_core::{FrameInfo, MediaError, MediaType, TimeBase, Timestamp};
-use media_engine::{CancellationToken, ExportConfig, ExportSession, MediaSession};
+use media_engine::{
+    CancellationToken, ExportConfig, ExportContainer, ExportSession, MediaSession, WavExportSession,
+};
 use media_video::{
     scale_video_frame_pooled, FramePool, PixelFormat, ScaleAlgorithm, VideoFramePool,
 };
@@ -214,9 +216,17 @@ pub fn try_export_mp4_prism(
     cancel: &AtomicBool,
     tx: &Sender<ExportMessage>,
 ) -> Result<bool, String> {
-    if !output_path.to_ascii_lowercase().ends_with(".mp4") {
-        return Ok(false);
+    let lower_path = output_path.to_ascii_lowercase();
+    if lower_path.ends_with(".wav") {
+        return export_wav_prism(project, preset, output_path, range, cancel, tx);
     }
+    let container = if lower_path.ends_with(".mp4") {
+        ExportContainer::Mp4
+    } else if lower_path.ends_with(".mkv") {
+        ExportContainer::Mkv
+    } else {
+        return Ok(false);
+    };
     if preset.video_codec != "libx264" {
         return Ok(false);
     }
@@ -261,6 +271,7 @@ pub fn try_export_mp4_prism(
         return export_composite_mp4_prism(
             project,
             preset,
+            container,
             output_path,
             range,
             has_audio_tracks,
@@ -396,6 +407,8 @@ pub fn try_export_mp4_prism(
     let video_tb = TimeBase::new(fps_den, fps_num).map_err(|e| e.to_string())?;
     let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
     let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);
+    cfg.container = container;
+    cfg.container = container;
     if expected_has_audio != Some(true) {
         cfg.audio = None;
     }
@@ -619,8 +632,7 @@ pub fn try_export_mp4_prism(
             export_tl_end,
             preset.loudness_norm,
         );
-        push_audio_mixer_to_exporter(
-            &mut exporter,
+        push_audio_mixer_to_sink(
             project,
             export_tl_start,
             export_tl_end,
@@ -629,6 +641,7 @@ pub fn try_export_mp4_prism(
             cancel,
             &token,
             out_path,
+            |af, tok| exporter.push_audio(af, tok).map_err(|e| e.to_string()),
         )?;
     }
 
@@ -672,8 +685,7 @@ fn compute_loudness_gain(project: &Project, tl_start: f64, tl_end: f64, norm: Lo
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_audio_mixer_to_exporter<W: std::io::Write + std::io::Seek + Send>(
-    exporter: &mut ExportSession<W>,
+fn push_audio_mixer_to_sink<F>(
     project: &Project,
     tl_start: f64,
     tl_end: f64,
@@ -682,7 +694,11 @@ fn push_audio_mixer_to_exporter<W: std::io::Write + std::io::Seek + Send>(
     cancel: &AtomicBool,
     token: &CancellationToken,
     out_path: &Path,
-) -> Result<(), String> {
+    mut push_audio: F,
+) -> Result<(), String>
+where
+    F: FnMut(&AudioFrame, Option<&CancellationToken>) -> Result<(), String>,
+{
     let mut mixer = trim_media::audio::AudioMixer::new();
     let mut cursor_t = tl_start;
     let mut pts_samples: i64 = 0;
@@ -722,9 +738,7 @@ fn push_audio_mixer_to_exporter<W: std::io::Write + std::io::Seek + Send>(
                     planes[1][i * 4..i * 4 + 4].copy_from_slice(&r.to_le_bytes());
                 }
             }
-            exporter
-                .push_audio(&af, Some(token))
-                .map_err(|e| e.to_string())?;
+            push_audio(&af, Some(token))?;
             pts_samples += n as i64;
             offset += n;
         }
@@ -802,9 +816,11 @@ fn rgba_image_to_yuv420p(
     Ok(vf)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn export_composite_mp4_prism(
     project: &Project,
     preset: &ExportPreset,
+    container: ExportContainer,
     output_path: &str,
     range: Option<(f64, f64)>,
     has_audio_tracks: bool,
@@ -848,6 +864,7 @@ fn export_composite_mp4_prism(
     let video_tb = TimeBase::new(fps_den, fps_num).map_err(|e| e.to_string())?;
     let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
     let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);
+    cfg.container = container;
     let has_any_audio = has_audio_tracks
         || project
             .media_pool
@@ -907,8 +924,7 @@ fn export_composite_mp4_prism(
 
     if has_any_audio {
         let loudness_gain = compute_loudness_gain(project, tl_start, tl_end, preset.loudness_norm);
-        push_audio_mixer_to_exporter(
-            &mut exporter,
+        push_audio_mixer_to_sink(
             project,
             tl_start,
             tl_end,
@@ -917,6 +933,7 @@ fn export_composite_mp4_prism(
             cancel,
             &token,
             out_path,
+            |af, tok| exporter.push_audio(af, tok).map_err(|e| e.to_string()),
         )?;
     }
 
@@ -927,6 +944,58 @@ fn export_composite_mp4_prism(
         output_path,
         total_frames
     );
+    Ok(true)
+}
+
+fn export_wav_prism(
+    project: &Project,
+    preset: &ExportPreset,
+    output_path: &str,
+    range: Option<(f64, f64)>,
+    cancel: &AtomicBool,
+    tx: &Sender<ExportMessage>,
+) -> Result<bool, String> {
+    let (tl_start, tl_end) = if let Some((s, e)) = range {
+        (s.max(0.0), e.max(s + 1e-3))
+    } else {
+        let mut max_end = 0.0_f64;
+        for track in &project.timeline.tracks {
+            for clip in &track.clips {
+                max_end = max_end.max(clip.timeline_out);
+            }
+        }
+        (0.0, max_end)
+    };
+    if tl_end <= tl_start + 1e-4 {
+        return Ok(false);
+    }
+
+    // Verify all referenced media files can be opened natively by prisM. Engine.
+    for item in project.media_pool.values() {
+        if MediaSession::open_path_builtin(&item.file_path).is_err() {
+            return Ok(false);
+        }
+    }
+
+    let out_path = Path::new(output_path);
+    let mut wav = WavExportSession::create(out_path, 48_000, 2).map_err(|e| e.to_string())?;
+    let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
+    let token = CancellationToken::new();
+    let loudness_gain = compute_loudness_gain(project, tl_start, tl_end, preset.loudness_norm);
+    push_audio_mixer_to_sink(
+        project,
+        tl_start,
+        tl_end,
+        audio_tb,
+        loudness_gain,
+        cancel,
+        &token,
+        out_path,
+        |af, tok| wav.push_audio(af, tok).map_err(|e| e.to_string()),
+    )?;
+    wav.finish(Some(&token)).map_err(|e| e.to_string())?;
+    let _ = tx.send(ExportMessage::Progress(100.0));
+    log::info!("prisM. Engine: exported WAV {}", output_path);
     Ok(true)
 }
 
@@ -1275,5 +1344,69 @@ mod tests {
         .expect("norm export");
         assert!(handled, "YouTube LoudnessNorm MP4 should export natively");
         assert!(out_path.is_file());
+    }
+
+    #[test]
+    fn prism_exports_mkv_and_wav_natively() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("src.mp4");
+        let mkv_out = dir.path().join("out.mkv");
+        let wav_out = dir.path().join("out.wav");
+        write_synthetic_mp4(&src_path, 6);
+
+        let mut project = Project::new("MkvWavTest");
+        project.timeline.tracks.clear();
+        let mut media = MediaItem::new(&src_path);
+        media.id = "m1".to_string();
+        media.media_type = MediaType::Video;
+        media.duration = 0.2;
+        media.width = 32;
+        media.height = 32;
+        media.fps = 30.0;
+        project.media_pool.insert("m1".to_string(), media);
+
+        let mut v_track = Track::new("V1", TrackType::Video);
+        let mut vc = Clip::new("m1", 0.0, 0.2);
+        vc.source_in = 0.0;
+        vc.source_out = Some(0.2);
+        v_track.add_clip(vc);
+        project.timeline.tracks.push(v_track);
+
+        let preset = ExportPreset {
+            width: Some(32),
+            height: Some(32),
+            fps: Some(30.0),
+            loudness_norm: LoudnessNorm::Off,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let (tx, _rx) = channel();
+
+        assert!(try_export_mp4_prism(
+            &project,
+            &preset,
+            mkv_out.to_str().unwrap(),
+            None,
+            &cancel,
+            &tx
+        )
+        .expect("mkv export"));
+        let mkv_session = MediaSession::open_path_builtin(&mkv_out).expect("open exported mkv");
+        assert!(!mkv_session.media_info().streams.is_empty());
+
+        assert!(try_export_mp4_prism(
+            &project,
+            &preset,
+            wav_out.to_str().unwrap(),
+            None,
+            &cancel,
+            &tx
+        )
+        .expect("wav export"));
+        let wav_session = MediaSession::open_path_builtin(&wav_out).expect("open exported wav");
+        assert_eq!(
+            wav_session.media_info().streams[0].codec.codec_id,
+            media_core::CodecId::Pcm
+        );
     }
 }
