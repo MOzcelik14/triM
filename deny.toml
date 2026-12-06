@@ -27,6 +27,7 @@ allow = [
     "OFL-1.1",
     "BSL-1.0",
     "MPL-2.0",
+    "CC0-1.0",
 ]
 exceptions = [
     # Ubuntu Font License (bundled by egui/epaint_default_fonts)
