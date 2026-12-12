@@ -442,9 +442,16 @@ impl TrimApp {
                     "tiff", "TIFF",
                 ],
             );
-        self.dialogs
+        if !self
+            .dialogs
             .file_dialog_bridge
-            .open(FileDialogRequest::ImportMedia, config);
+            .open(FileDialogRequest::ImportMedia, config)
+        {
+            self.set_status(
+                "Dosya seçici penceresi zaten açık.",
+                "File picker dialog is already open.",
+            );
+        }
     }
 
     pub fn prompt_custom_lut(&mut self, clip_id: String) {

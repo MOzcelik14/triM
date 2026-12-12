@@ -136,7 +136,7 @@ impl ExportDialog {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<ExportDialogAction> {
-        if let Some(resp) = self.file_dialog_bridge.poll() {
+        if let Some(resp) = self.file_dialog_bridge.poll_with_ctx(ctx) {
             if let Some(path) = resp.path {
                 self.output_path = path.to_string_lossy().to_string();
             }

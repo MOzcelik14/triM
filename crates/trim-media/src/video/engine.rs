@@ -179,12 +179,18 @@ impl VideoEngine {
         }
 
         if let Some(prev) = self.clip_last_frames.get(&clip.id).cloned() {
-            if !self.is_decoding_seek {
+            if !is_playing && !self.is_decoding_seek {
                 self.async_decoder
                     .request_seek_sized(eff_path, src_t, target_w, target_h);
                 self.is_decoding_seek = true;
             }
             return Some(prev);
+        }
+
+        if is_playing {
+            // Never block the UI thread with synchronous single-frame decode during active playback;
+            // PlaybackStreamer is already decoding frames asynchronously in the background.
+            return None;
         }
 
         if let Some(frame) = decode_frame_raw_sized(eff_path, src_t, target_w, target_h) {

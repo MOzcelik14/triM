@@ -119,6 +119,9 @@ fn crop_yuv420p_frame(
     }
     let w = vf.width;
     let h = vf.height;
+    if w < 2 || h < 2 || w > 16_384 || h > 16_384 {
+        return Err(format!("Geçersiz kare boyutu: {}x{}", w, h));
+    }
     let x0 = (((f64::from(w) * f64::from(left.clamp(0.0, 0.9))).round() as u32) & !1)
         .min(w.saturating_sub(2));
     let x1 = (((f64::from(w) * (1.0 - f64::from(right.clamp(0.0, 0.9)))).round() as u32) & !1)
@@ -139,6 +142,9 @@ fn crop_yuv420p_frame(
         .map_err(|e| e.to_string())?;
     let src_planes = vf.buffer.planes();
     let dst_planes = out.buffer.planes_mut();
+    if src_planes.len() < 3 || dst_planes.len() < 3 {
+        return Err("Eksik YUV420p düzlemi".to_string());
+    }
     for p_idx in 0..3 {
         let div = if p_idx == 0 { 1 } else { 2 };
         let sx = (x0 / div) as usize;
@@ -150,9 +156,26 @@ fn crop_yuv420p_frame(
         let s_data = src_planes[p_idx].data();
         let d_data = dst_planes[p_idx].data_mut();
         for r in 0..row_h {
-            let s_off = (sy + r) * s_stride + sx;
-            let d_off = r * d_stride;
-            d_data[d_off..d_off + row_w].copy_from_slice(&s_data[s_off..s_off + row_w]);
+            let s_off = (sy + r)
+                .checked_mul(s_stride)
+                .and_then(|base| base.checked_add(sx))
+                .ok_or_else(|| "Kırpma kaynak ofseti taştı".to_string())?;
+            let s_end = s_off
+                .checked_add(row_w)
+                .ok_or_else(|| "Kırpma kaynak satır sonu taştı".to_string())?;
+            let d_off = r
+                .checked_mul(d_stride)
+                .ok_or_else(|| "Kırpma hedef ofseti taştı".to_string())?;
+            let d_end = d_off
+                .checked_add(row_w)
+                .ok_or_else(|| "Kırpma hedef satır sonu taştı".to_string())?;
+            let src_slice = s_data
+                .get(s_off..s_end)
+                .ok_or_else(|| "Kırpma kaynak düzlemi sınır dışı".to_string())?;
+            let dst_slice = d_data
+                .get_mut(d_off..d_end)
+                .ok_or_else(|| "Kırpma hedef düzlemi sınır dışı".to_string())?;
+            dst_slice.copy_from_slice(src_slice);
         }
     }
     Ok(out)
@@ -398,6 +421,12 @@ pub fn try_export_mp4_prism(
     };
     let target_w = (preset.width.unwrap_or(src_w) & !1).max(2);
     let target_h = (preset.height.unwrap_or(src_h) & !1).max(2);
+    if target_w > 16_384 || target_h > 16_384 {
+        return Err(format!(
+            "Hedef video çözünürlüğü çok büyük: {}x{}",
+            target_w, target_h
+        ));
+    }
     let (fps_num, fps_den) = if let Some(fps) = preset.fps.filter(|f| *f > 0.0) {
         ((fps.round() as u32).max(1), 1)
     } else {
@@ -645,7 +674,10 @@ pub fn try_export_mp4_prism(
         )?;
     }
 
-    exporter.finish(Some(&token)).map_err(|e| e.to_string())?;
+    if let Err(e) = exporter.finish(Some(&token)) {
+        let _ = std::fs::remove_file(out_path);
+        return Err(e.to_string());
+    }
     let _ = tx.send(ExportMessage::Progress(100.0));
     log::info!(
         "prisM. Engine: exported {} ({} clip(s))",
@@ -857,6 +889,12 @@ fn export_composite_mp4_prism(
     let total_dur = (tl_end - tl_start).max(1e-4);
     let target_w = (preset.width.unwrap_or(project.timeline.width) & !1).max(2);
     let target_h = (preset.height.unwrap_or(project.timeline.height) & !1).max(2);
+    if target_w > 16_384 || target_h > 16_384 {
+        return Err(format!(
+            "Hedef video çözünürlüğü çok büyük: {}x{}",
+            target_w, target_h
+        ));
+    }
     let fps = preset.fps.unwrap_or(project.timeline.fps).max(1.0);
     let fps_num = (fps.round() as u32).max(1);
     let fps_den = 1u32;
@@ -937,7 +975,10 @@ fn export_composite_mp4_prism(
         )?;
     }
 
-    exporter.finish(Some(&token)).map_err(|e| e.to_string())?;
+    if let Err(e) = exporter.finish(Some(&token)) {
+        let _ = std::fs::remove_file(out_path);
+        return Err(e.to_string());
+    }
     let _ = tx.send(ExportMessage::Progress(100.0));
     log::info!(
         "prisM. Engine (composite): exported {} ({} frame(s))",

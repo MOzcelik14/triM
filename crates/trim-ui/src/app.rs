@@ -623,6 +623,14 @@ impl eframe::App for TrimApp {
         // -------------------------------------------------------------
         self.dialogs.splash_screen.show(ctx);
 
+        self.dialogs
+            .file_dialog_bridge
+            .launch_pending_with_parent(ctx, frame);
+        self.dialogs
+            .export_dialog
+            .file_dialog_bridge
+            .launch_pending_with_parent(ctx, frame);
+
         suppress_linux_ime_for_text_input(ctx);
     }
 

@@ -19,6 +19,9 @@ use media_video::{
 use trim_core::media::{MediaItem, MediaType as TrimMediaType};
 
 /// Shared bounded frame pool used by `prism_backend` decode/scale calls.
+const MAX_VIDEO_DIM: u32 = 16_384;
+const MAX_FILMSTRIP_STRIP_W: u32 = 32_768;
+
 fn shared_pool() -> &'static VideoFramePool {
     static POOL: OnceLock<VideoFramePool> = OnceLock::new();
     POOL.get_or_init(|| VideoFramePool::new(8, 128 * 1024 * 1024))
@@ -324,7 +327,7 @@ pub fn stream_forward_prism(
                         &decoded,
                         target_w,
                         target_h,
-                        ScaleAlgorithm::Bilinear,
+                        ScaleAlgorithm::Nearest,
                         pool,
                     )
                     .map_err(|e| e.to_string())?,
@@ -540,7 +543,16 @@ pub fn decode_filmstrip_prism(
     tile_w: u32,
     tile_h: u32,
 ) -> Result<Option<RgbImage>, String> {
-    if tile_count == 0 || tile_w == 0 || tile_h == 0 {
+    if tile_count == 0 || tile_w == 0 || tile_h == 0 || tile_h > MAX_VIDEO_DIM {
+        return Ok(None);
+    }
+    let Ok(tile_count_u32) = u32::try_from(tile_count) else {
+        return Ok(None);
+    };
+    let Some(strip_w) = tile_w.checked_mul(tile_count_u32) else {
+        return Ok(None);
+    };
+    if strip_w == 0 || strip_w > MAX_FILMSTRIP_STRIP_W {
         return Ok(None);
     }
 
@@ -564,9 +576,13 @@ pub fn decode_filmstrip_prism(
         return Ok(None);
     }
 
-    let dur = duration_secs.max(0.8);
+    let dur = if duration_secs.is_finite() {
+        duration_secs.max(0.8)
+    } else {
+        0.8
+    };
     let pool = shared_pool();
-    let mut strip = RgbImage::new(tile_w * tile_count as u32, tile_h);
+    let mut strip = RgbImage::new(strip_w, tile_h);
 
     for idx in 0..tile_count {
         let ts_secs = (idx as f64 + 0.5) * dur / tile_count as f64;
@@ -584,8 +600,12 @@ pub fn decode_filmstrip_prism(
             Err(err) => return Err(err.to_string()),
         };
 
-        let src_w = decoded.width.max(1);
-        let src_h = decoded.height.max(1);
+        let src_w = decoded.width;
+        let src_h = decoded.height;
+        if src_w == 0 || src_h == 0 || src_w > MAX_VIDEO_DIM || src_h > MAX_VIDEO_DIM {
+            pool.release(decoded);
+            return Ok(None);
+        }
         let scale = (tile_w as f64 / src_w as f64).max(tile_h as f64 / src_h as f64);
         let mut scale_w = (src_w as f64 * scale).ceil().max(tile_w as f64) as u32;
         let mut scale_h = (src_h as f64 * scale).ceil().max(tile_h as f64) as u32;
@@ -636,7 +656,9 @@ pub fn decode_filmstrip_prism(
 
             for y in 0..tile_h {
                 let sy = (crop_y + y) as usize;
-                let row = &data[sy * stride..];
+                let Some(row) = sy.checked_mul(stride).and_then(|off| data.get(off..)) else {
+                    continue;
+                };
                 for x in 0..tile_w {
                     let sx = (crop_x + x) as usize * 4;
                     if sx + 2 < row.len() {
@@ -1067,6 +1089,13 @@ pub fn detect_scene_changes_prism(
                     break;
                 }
 
+                if vf.width == 0
+                    || vf.height == 0
+                    || vf.width > MAX_VIDEO_DIM
+                    || vf.height > MAX_VIDEO_DIM
+                {
+                    continue;
+                }
                 let Some(y_plane) = vf.buffer.plane(0) else {
                     continue;
                 };
@@ -1076,9 +1105,12 @@ pub fn detect_scene_changes_prism(
                 let data = y_plane.data();
 
                 // Subsample 4x4 grid for fast, resolution-independent MAD scene scoring.
-                let mut curr_sub = Vec::with_capacity((w / 4 + 1) * (h / 4 + 1));
+                let cap = (w / 4 + 1).checked_mul(h / 4 + 1).unwrap_or(0);
+                let mut curr_sub = Vec::with_capacity(cap);
                 for y in (0..h).step_by(4) {
-                    let row = &data[y * stride..];
+                    let Some(row) = y.checked_mul(stride).and_then(|off| data.get(off..)) else {
+                        break;
+                    };
                     for x in (0..w).step_by(4) {
                         if x < row.len() {
                             curr_sub.push(row[x]);
@@ -1358,5 +1390,56 @@ mod tests {
             .expect("extract audio")
             .expect("pcm");
         assert!(pcm.len() > 10_000, "expected ~24000 stereo frames");
+    }
+
+    fn assert_malformed_handled(path: &std::path::Path) {
+        let _ = probe_media_prism(path);
+        let _ = decode_frame_prism(path, 0.0, Some((64, 64)));
+        let _ = super::decode_filmstrip_prism(path, 1.0, 64, 36, 4);
+        let _ = super::extract_audio_pcm_prism(path, 48_000);
+        let _ = super::detect_scene_changes_prism(path, 0.0, 1.0, 0.3);
+    }
+
+    #[test]
+    fn prism_backend_rejects_malformed_and_truncated_media_without_panic() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. Empty file
+        let empty = dir.path().join("empty.mp4");
+        std::fs::write(&empty, b"").expect("write empty");
+        assert_malformed_handled(&empty);
+
+        // 2. Truncated ftyp + moov MP4 header
+        let trunc_mp4 = dir.path().join("truncated_ftyp_moov.mp4");
+        let mut trunc_bytes = Vec::new();
+        trunc_bytes.extend_from_slice(&20u32.to_be_bytes());
+        trunc_bytes.extend_from_slice(b"ftypisom");
+        trunc_bytes.extend_from_slice(&[0u8; 8]);
+        trunc_bytes.extend_from_slice(&128u32.to_be_bytes());
+        trunc_bytes.extend_from_slice(b"moov");
+        trunc_bytes.extend_from_slice(b"mvhd");
+        std::fs::write(&trunc_mp4, &trunc_bytes).expect("write truncated mp4");
+        assert_malformed_handled(&trunc_mp4);
+
+        // 3. Oversized fake 64-bit box length (OOM / integer overflow guard)
+        let huge_box_mp4 = dir.path().join("huge_box.mp4");
+        let mut huge_bytes = Vec::new();
+        huge_bytes.extend_from_slice(&1u32.to_be_bytes()); // extended size marker
+        huge_bytes.extend_from_slice(b"ftyp");
+        huge_bytes.extend_from_slice(&u64::MAX.to_be_bytes());
+        huge_bytes.extend_from_slice(b"isom");
+        std::fs::write(&huge_box_mp4, &huge_bytes).expect("write huge box mp4");
+        assert_malformed_handled(&huge_box_mp4);
+
+        // 4. Corrupt / truncated MKV EBML header
+        let corrupt_mkv = dir.path().join("corrupt.mkv");
+        let mkv_bytes: &[u8] = &[
+            0x1A, 0x45, 0xDF, 0xA3, // EBML ID
+            0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // oversized VINT
+            0x42, 0x86, 0x81, 0x01, // EBMLVersion
+            0x42, 0x82, 0x88, b'm', b'a', b't', b'r', // truncated DocType
+        ];
+        std::fs::write(&corrupt_mkv, mkv_bytes).expect("write corrupt mkv");
+        assert_malformed_handled(&corrupt_mkv);
     }
 }

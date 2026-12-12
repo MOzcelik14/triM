@@ -197,12 +197,12 @@ impl PlaybackStreamer {
         if self.is_reversed != reverse {
             return true;
         }
-        // If still initializing, give it up to 1.2s grace period to decode and deliver the first frame
+        // If still initializing, give it up to 2.5s grace period to seek a long GOP and deliver the first frame
         if self.frames_delivered == 0 {
-            return self.started_at.elapsed().as_secs_f64() >= 1.2;
+            return self.started_at.elapsed().as_secs_f64() >= 2.5;
         }
-        // After frames are actively being delivered, restart if playback drifted by > 0.6s (user seek)
-        (target_pts - self.last_pts).abs() > 0.6
+        // After frames are actively being delivered, restart only on significant drift (> 1.5s, e.g. user seek)
+        (target_pts - self.last_pts).abs() > 1.5
     }
 
     /// Starts or restarts continuous video streaming for given file from `source_start_time`.
@@ -580,19 +580,30 @@ impl PlaybackStreamer {
         if let Some(flag) = &self.stop_flag {
             flag.store(true, Ordering::Release);
         }
-        if let Some(child_arc) = &self.active_child {
+        let had_child = if let Some(child_arc) = &self.active_child {
             if let Ok(mut lock) = child_arc.lock() {
                 if let Some(mut child) = lock.take() {
                     let _ = child.kill();
                     let _ = child.wait();
+                    true
+                } else {
+                    false
                 }
+            } else {
+                false
             }
-        }
+        } else {
+            false
+        };
         self.active_child = None;
         self.frame_rx = None;
         self.stop_flag = None;
         if let Some(handle) = self.child_handle.take() {
-            let _ = handle.join();
+            if had_child || handle.is_finished() {
+                let _ = handle.join();
+            }
+            // Otherwise, `stop_flag` is set and `frame_rx` is dropped; let the pure-Rust
+            // decoder thread finish its current frame and exit without stalling the UI thread.
         }
         self.active_path = None;
         self.active_clip_id = None;

@@ -455,7 +455,7 @@ impl TrimApp {
 
     /// Non-blocking poll of any active background OS file dialog.
     pub fn poll_file_dialogs(&mut self, ctx: &egui::Context) {
-        let Some(resp) = self.dialogs.file_dialog_bridge.poll() else {
+        let Some(resp) = self.dialogs.file_dialog_bridge.poll_with_ctx(ctx) else {
             if self.dialogs.file_dialog_bridge.is_pending() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }

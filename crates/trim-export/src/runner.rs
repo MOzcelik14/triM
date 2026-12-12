@@ -304,15 +304,23 @@ impl ExportRunner {
                     let _ = tx.send(ExportMessage::Finished(Ok(output_path)));
                 }
                 Ok(s) => {
+                    let _ = std::fs::remove_file(&output_path);
+                    let detail = stderr_str
+                        .lines()
+                        .rev()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .unwrap_or("Bilinmeyen FFmpeg hatası");
                     let _ = tx.send(ExportMessage::Finished(Err(format!(
-                        "FFmpeg hatası (kod {:?}): {}",
+                        "Dışa aktarma başarısız (FFmpeg çıkış kodu {:?}): {}",
                         s.code(),
-                        stderr_str
+                        detail
                     ))));
                 }
                 Err(e) => {
+                    let _ = std::fs::remove_file(&output_path);
                     let _ = tx.send(ExportMessage::Finished(Err(format!(
-                        "FFmpeg bekleme hatası: {}",
+                        "Dışa aktarma başarısız (FFmpeg bekleme hatası): {}",
                         e
                     ))));
                 }

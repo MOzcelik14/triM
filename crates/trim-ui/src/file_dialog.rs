@@ -1,8 +1,12 @@
-//! Asynchronous native file dialog threading bridge using `std::thread` and `mpsc::sync_channel(1)`.
+//! Asynchronous native file dialog threading bridge using `std::thread` and `rfd::AsyncFileDialog`.
 
 use crate::dialogs::PendingCloseAction;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileDialogMode {
@@ -115,54 +119,115 @@ pub struct FileDialogResponse {
 #[derive(Default)]
 pub struct FileDialogBridge {
     pending_rx: Option<Receiver<FileDialogResponse>>,
+    pending_launch: Option<(FileDialogRequest, FileDialogConfig)>,
+    pending_future: Option<Pin<Box<dyn Future<Output = FileDialogResponse>>>>,
+    completed_early: Option<FileDialogResponse>,
 }
 
 impl std::fmt::Debug for FileDialogBridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileDialogBridge")
-            .field("is_pending", &self.pending_rx.is_some())
+            .field("is_pending", &self.is_pending())
             .finish()
     }
 }
 
 impl Clone for FileDialogBridge {
     fn clone(&self) -> Self {
-        Self { pending_rx: None }
+        Self {
+            pending_rx: None,
+            pending_launch: None,
+            pending_future: None,
+            completed_early: None,
+        }
+    }
+}
+
+struct EguiRepaintWaker(egui::Context);
+
+impl Wake for EguiRepaintWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.request_repaint();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.request_repaint();
     }
 }
 
 impl FileDialogBridge {
     pub fn new() -> Self {
-        Self { pending_rx: None }
+        Self::default()
     }
 
     pub fn is_pending(&self) -> bool {
         self.pending_rx.is_some()
+            || self.pending_launch.is_some()
+            || self.pending_future.is_some()
+            || self.completed_early.is_some()
     }
 
     pub fn open(&mut self, request: FileDialogRequest, config: FileDialogConfig) -> bool {
-        self.open_with_runner(request, move || {
-            let mut dlg = rfd::FileDialog::new().set_title(&config.title);
-            if let Some(ref fname) = config.default_file_name {
-                dlg = dlg.set_file_name(fname);
+        if self.is_pending() {
+            return false;
+        }
+        self.pending_launch = Some((request, config));
+        true
+    }
+
+    /// Launches a queued native file dialog with `frame` bound as its parent window.
+    /// Binding the parent window ensures XDG Desktop Portal / macOS / Windows modal dialogs
+    /// attach properly and appear in the foreground above the application window.
+    pub fn launch_pending_with_parent(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some((request, config)) = self.pending_launch.take() else {
+            return;
+        };
+
+        let mut dlg = rfd::AsyncFileDialog::new()
+            .set_title(&config.title)
+            .set_parent(frame);
+        if let Some(ref fname) = config.default_file_name {
+            dlg = dlg.set_file_name(fname);
+        }
+        for filter in &config.filters {
+            let ext_refs: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();
+            dlg = dlg.add_filter(&filter.name, &ext_refs);
+        }
+
+        let mut fut: Pin<Box<dyn Future<Output = FileDialogResponse>>> = match config.mode {
+            FileDialogMode::PickFile => Box::pin(async move {
+                let path = dlg.pick_file().await.map(|fh| fh.path().to_path_buf());
+                FileDialogResponse { request, path }
+            }),
+            FileDialogMode::SaveFile => Box::pin(async move {
+                let path = dlg.save_file().await.map(|fh| fh.path().to_path_buf());
+                FileDialogResponse { request, path }
+            }),
+            FileDialogMode::PickFolder => Box::pin(async move {
+                let path = dlg.pick_folder().await.map(|fh| fh.path().to_path_buf());
+                FileDialogResponse { request, path }
+            }),
+        };
+
+        let waker = Waker::from(Arc::new(EguiRepaintWaker(ctx.clone())));
+        let mut task_cx = Context::from_waker(&waker);
+        match fut.as_mut().poll(&mut task_cx) {
+            Poll::Ready(resp) => {
+                self.completed_early = Some(resp);
+                ctx.request_repaint();
             }
-            for filter in &config.filters {
-                let ext_refs: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();
-                dlg = dlg.add_filter(&filter.name, &ext_refs);
+            Poll::Pending => {
+                self.pending_future = Some(fut);
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
-            match config.mode {
-                FileDialogMode::PickFile => dlg.pick_file(),
-                FileDialogMode::SaveFile => dlg.save_file(),
-                FileDialogMode::PickFolder => dlg.pick_folder(),
-            }
-        })
+        }
     }
 
     pub fn open_with_runner<F>(&mut self, request: FileDialogRequest, runner: F) -> bool
     where
         F: FnOnce() -> Option<PathBuf> + Send + 'static,
     {
-        if self.pending_rx.is_some() {
+        if self.is_pending() {
             return false;
         }
         let (tx, rx) = mpsc::sync_channel(1);
@@ -184,6 +249,30 @@ impl FileDialogBridge {
     }
 
     pub fn poll(&mut self) -> Option<FileDialogResponse> {
+        self.poll_with_waker(Waker::noop())
+    }
+
+    pub fn poll_with_ctx(&mut self, ctx: &egui::Context) -> Option<FileDialogResponse> {
+        let waker = Waker::from(Arc::new(EguiRepaintWaker(ctx.clone())));
+        self.poll_with_waker(&waker)
+    }
+
+    fn poll_with_waker(&mut self, waker: &Waker) -> Option<FileDialogResponse> {
+        if let Some(resp) = self.completed_early.take() {
+            return Some(resp);
+        }
+
+        if let Some(fut) = self.pending_future.as_mut() {
+            let mut task_cx = Context::from_waker(waker);
+            match fut.as_mut().poll(&mut task_cx) {
+                Poll::Ready(resp) => {
+                    self.pending_future = None;
+                    return Some(resp);
+                }
+                Poll::Pending => return None,
+            }
+        }
+
         let rx = self.pending_rx.as_ref()?;
         match rx.try_recv() {
             Ok(resp) => {
