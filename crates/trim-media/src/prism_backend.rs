@@ -161,6 +161,57 @@ fn copy_rgba_frame_to_pooled_vec(
     Ok(out)
 }
 
+fn pack_plane_tight(
+    plane: &media_video::Plane,
+    width: usize,
+    height: usize,
+) -> Result<Vec<u8>, String> {
+    let total = width
+        .checked_mul(height)
+        .ok_or_else(|| "plane size overflow".to_owned())?;
+    let stride = plane.stride();
+    let data = plane.data();
+    if stride == width && data.len() >= total {
+        return Ok(data[..total].to_vec());
+    }
+    let mut out = vec![0u8; total];
+    for row in 0..height {
+        let src_off = row
+            .checked_mul(stride)
+            .ok_or_else(|| "plane row offset overflow".to_owned())?;
+        let src_end = src_off
+            .checked_add(width)
+            .ok_or_else(|| "plane row end overflow".to_owned())?;
+        let dst_off = row * width;
+        let src = data
+            .get(src_off..src_end)
+            .ok_or_else(|| "plane row out of bounds".to_owned())?;
+        out[dst_off..dst_off + width].copy_from_slice(src);
+    }
+    Ok(out)
+}
+
+fn pack_yuv420p_planes(frame: &media_video::VideoFrame) -> Result<crate::Yuv420pPlanes, String> {
+    let planes = frame.buffer.planes();
+    if planes.len() < 3 {
+        return Err("missing YUV420p planes".to_owned());
+    }
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let uv_w = w.div_ceil(2);
+    let uv_h = h.div_ceil(2);
+    let y = pack_plane_tight(&planes[0], w, h)?;
+    let u = pack_plane_tight(&planes[1], uv_w, uv_h)?;
+    let v = pack_plane_tight(&planes[2], uv_w, uv_h)?;
+    Ok(crate::Yuv420pPlanes {
+        width: frame.width,
+        height: frame.height,
+        y,
+        u,
+        v,
+    })
+}
+
 /// Lightweight container/stream summary produced natively without spawning `ffprobe`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrismProbeSummary {
@@ -371,8 +422,39 @@ pub fn decode_frame_prism(
     Ok(Some((out_w, out_h, bytes)))
 }
 
+/// Output payload delivered by [`stream_forward_prism_with_yuv`].
+pub enum PrismStreamPayload {
+    Rgba(Arc<RgbaImage>),
+    Yuv(Arc<crate::Yuv420pPlanes>),
+}
+
+enum PrismStreamSink<'a> {
+    Rgba(&'a SyncSender<(f64, Arc<RgbaImage>)>),
+    Mixed(&'a SyncSender<(f64, PrismStreamPayload)>),
+}
+
+impl PrismStreamSink<'_> {
+    fn prefer_yuv(&self) -> bool {
+        matches!(self, Self::Mixed(_))
+    }
+
+    fn send_rgba(&self, pts: f64, img: Arc<RgbaImage>) -> bool {
+        match self {
+            Self::Rgba(tx) => tx.send((pts, img)).is_ok(),
+            Self::Mixed(tx) => tx.send((pts, PrismStreamPayload::Rgba(img))).is_ok(),
+        }
+    }
+
+    fn send_yuv(&self, pts: f64, yuv: Arc<crate::Yuv420pPlanes>) -> bool {
+        match self {
+            Self::Rgba(_) => false,
+            Self::Mixed(tx) => tx.send((pts, PrismStreamPayload::Yuv(yuv))).is_ok(),
+        }
+    }
+}
+
 /// Streams continuous forward RGBA8 frames from `path` starting at `source_start_time`
-/// into `tx` using **prisM. Engine** (`MediaSession::next_video_frame_rgba_pooled`).
+/// into `tx` using **prisM. Engine**.
 ///
 /// Returns `Ok(true)` when streaming ran to EOF or `stop_flag`, or `Ok(false)` when
 /// the container/codec is unsupported so `PlaybackStreamer` can fall back to FFmpeg.
@@ -383,6 +465,48 @@ pub fn stream_forward_prism(
     target_h: u32,
     stop_flag: &AtomicBool,
     tx: &SyncSender<(f64, Arc<RgbaImage>)>,
+    frame_pool: &FrameBufferPool,
+) -> Result<bool, String> {
+    stream_forward_prism_inner(
+        path,
+        source_start_time,
+        target_w,
+        target_h,
+        stop_flag,
+        PrismStreamSink::Rgba(tx),
+        frame_pool,
+    )
+}
+
+/// Streams continuous forward frames, delivering native `Yuv420pPlanes` directly
+/// when the decoder outputs YUV420p so the GPU shader can perform color conversion.
+pub fn stream_forward_prism_with_yuv(
+    path: &str,
+    source_start_time: f64,
+    target_w: u32,
+    target_h: u32,
+    stop_flag: &AtomicBool,
+    tx: &SyncSender<(f64, PrismStreamPayload)>,
+    frame_pool: &FrameBufferPool,
+) -> Result<bool, String> {
+    stream_forward_prism_inner(
+        path,
+        source_start_time,
+        target_w,
+        target_h,
+        stop_flag,
+        PrismStreamSink::Mixed(tx),
+        frame_pool,
+    )
+}
+
+fn stream_forward_prism_inner(
+    path: &str,
+    source_start_time: f64,
+    target_w: u32,
+    target_h: u32,
+    stop_flag: &AtomicBool,
+    sink: PrismStreamSink<'_>,
     frame_pool: &FrameBufferPool,
 ) -> Result<bool, String> {
     let mut session = match MediaSession::open_path_builtin(path) {
@@ -448,7 +572,7 @@ pub fn stream_forward_prism(
             continue;
         }
 
-        // Scale in Yuv420p before RGBA conversion so color conversion runs on target resolution.
+        // Scale in Yuv420p; if GPU YUV is enabled, send planes directly and skip CPU YUV->RGBA.
         let final_frame = if decoded.format == PixelFormat::Yuv420p {
             let scaled_yuv = if target_w > 0
                 && target_h > 0
@@ -468,6 +592,16 @@ pub fn stream_forward_prism(
                 None
             };
             let src_yuv = scaled_yuv.as_ref().unwrap_or(&decoded);
+            if sink.prefer_yuv() {
+                let planes = pack_yuv420p_planes(src_yuv)?;
+                if let Some(s) = scaled_yuv {
+                    pool.release(s);
+                }
+                if !sink.send_yuv(pts_secs, Arc::new(planes)) {
+                    break;
+                }
+                continue;
+            }
             let rgba = yuv420p_to_rgba8_pooled(src_yuv, pool).map_err(|e| e.to_string())?;
             if let Some(s) = scaled_yuv {
                 pool.release(s);
@@ -489,7 +623,7 @@ pub fn stream_forward_prism(
         pool.release(final_frame);
 
         if let Some(img) = RgbaImage::from_raw(w, h, bytes) {
-            if tx.send((pts_secs, Arc::new(img))).is_err() {
+            if !sink.send_rgba(pts_secs, Arc::new(img)) {
                 break;
             }
         }

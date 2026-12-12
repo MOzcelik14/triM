@@ -22,6 +22,7 @@ pub struct VideoEngine {
     pub is_decoding_seek: bool,
     pub use_proxies: bool,
     pub proxy_mode: trim_core::preferences::ProxyMode,
+    pub prefer_gpu_yuv: bool,
 }
 
 impl Default for VideoEngine {
@@ -44,6 +45,15 @@ impl VideoEngine {
             is_decoding_seek: false,
             use_proxies: false,
             proxy_mode: trim_core::preferences::ProxyMode::Auto,
+            prefer_gpu_yuv: false,
+        }
+    }
+
+    pub fn set_prefer_gpu_yuv(&mut self, prefer: bool) {
+        self.prefer_gpu_yuv = prefer;
+        self.streamer.set_prefer_yuv(prefer);
+        for s in self.extra_streamers.values_mut() {
+            s.set_prefer_yuv(prefer);
         }
     }
 
@@ -90,16 +100,20 @@ impl VideoEngine {
         use_primary_streamer: bool,
         target_w: u32,
         target_h: u32,
-    ) -> Option<Arc<RgbaImage>> {
+    ) -> LayerFrameSample {
         let ts_key = (src_t * 1000.0).round() as u64;
         let key = (eff_path.to_string(), ts_key);
+        let prefer_yuv = self.prefer_gpu_yuv;
 
-        let streamer_frame = if is_playing {
+        let streamer_out = if is_playing {
             let target_streamer = if use_primary_streamer {
                 &mut self.streamer
             } else {
-                self.extra_streamers.entry(clip.id.clone()).or_default()
+                let extra = self.extra_streamers.entry(clip.id.clone()).or_default();
+                extra.set_prefer_yuv(prefer_yuv);
+                extra
             };
+            target_streamer.set_prefer_yuv(prefer_yuv);
             if target_streamer.active_clip_id() == Some(&clip.id) {
                 if target_streamer.should_restart(src_t, clip.reverse) {
                     target_streamer.start_sized(
@@ -113,10 +127,11 @@ impl VideoEngine {
                         target_h,
                     );
                 }
-                target_streamer.get_frame_for_time(src_t)
+                target_streamer.get_layer_frame_for_time(src_t)
             } else if use_primary_streamer && target_streamer.is_active() {
                 // Primary streamer busy with another clip; use dedicated per-clip streamer
                 let extra = self.extra_streamers.entry(clip.id.clone()).or_default();
+                extra.set_prefer_yuv(prefer_yuv);
                 if extra.active_clip_id() != Some(&clip.id)
                     || extra.should_restart(src_t, clip.reverse)
                 {
@@ -131,7 +146,7 @@ impl VideoEngine {
                         target_h,
                     );
                 }
-                extra.get_frame_for_time(src_t)
+                extra.get_layer_frame_for_time(src_t)
             } else {
                 target_streamer.start_sized(
                     &clip.id,
@@ -143,7 +158,7 @@ impl VideoEngine {
                     target_w,
                     target_h,
                 );
-                target_streamer.get_frame_for_time(src_t)
+                target_streamer.get_layer_frame_for_time(src_t)
             }
         } else {
             if self.streamer.is_active() {
@@ -157,13 +172,15 @@ impl VideoEngine {
             None
         };
 
-        if let Some(sf) = streamer_frame {
-            if self.clip_last_frames.len() > 16 {
-                self.clip_last_frames.clear();
+        if let Some((rgba_opt, yuv_opt)) = streamer_out {
+            if let Some(sf) = &rgba_opt {
+                if self.clip_last_frames.len() > 16 {
+                    self.clip_last_frames.clear();
+                }
+                self.clip_last_frames.insert(clip.id.clone(), sf.clone());
+                self.last_raw_source_frame = Some(sf.clone());
             }
-            self.clip_last_frames.insert(clip.id.clone(), sf.clone());
-            self.last_raw_source_frame = Some(sf.clone());
-            return Some(sf);
+            return (rgba_opt, yuv_opt);
         }
 
         let cached = self
@@ -175,7 +192,7 @@ impl VideoEngine {
             self.clip_last_frames.insert(clip.id.clone(), c.clone());
             self.last_raw_source_frame = Some(c.clone());
             self.is_decoding_seek = false;
-            return Some(c);
+            return (Some(c), None);
         }
 
         if let Some(prev) = self.clip_last_frames.get(&clip.id).cloned() {
@@ -184,13 +201,13 @@ impl VideoEngine {
                     .request_seek_sized(eff_path, src_t, target_w, target_h);
                 self.is_decoding_seek = true;
             }
-            return Some(prev);
+            return (Some(prev), None);
         }
 
         if is_playing {
             // Never block the UI thread with synchronous single-frame decode during active playback;
             // PlaybackStreamer is already decoding frames asynchronously in the background.
-            return None;
+            return (None, None);
         }
 
         if let Some(frame) = decode_frame_raw_sized(eff_path, src_t, target_w, target_h) {
@@ -204,9 +221,9 @@ impl VideoEngine {
             self.clip_last_frames.insert(clip.id.clone(), arc.clone());
             self.last_raw_source_frame = Some(arc.clone());
             self.is_decoding_seek = false;
-            Some(arc)
+            (Some(arc), None)
         } else {
-            None
+            (None, None)
         }
     }
 
@@ -427,6 +444,7 @@ impl VideoEngine {
                 layers.push(CompositorLayer {
                     clip: (*clip).clone(),
                     frame: sentinel,
+                    yuv: None,
                 });
                 continue;
             }
@@ -435,14 +453,14 @@ impl VideoEngine {
                 None => continue,
             };
 
-            let frame_img = match media_item.media_type {
+            let (frame_opt, yuv_opt) = match media_item.media_type {
                 MediaType::Image => {
                     if self.is_decoding_seek {
                         self.async_decoder.latest_req_id += 1;
                         self.is_decoding_seek = false;
                     }
                     let is_title_card = media_item.file_path.contains("titles");
-                    if clip.text_overlay.is_some() && is_title_card {
+                    let img = if clip.text_overlay.is_some() && is_title_card {
                         Some(Arc::new(ImageBuffer::from_pixel(
                             canvas_w,
                             canvas_h,
@@ -450,7 +468,8 @@ impl VideoEngine {
                         )))
                     } else {
                         self.get_image(&media_item.file_path)
-                    }
+                    };
+                    (img, None)
                 }
                 _ => {
                     let eff_path = self.effective_playback_path(media_item).to_string();
@@ -470,10 +489,14 @@ impl VideoEngine {
                 }
             };
 
-            if let Some(frame) = frame_img {
+            if frame_opt.is_some() || yuv_opt.is_some() {
+                let frame = frame_opt.unwrap_or_else(|| {
+                    Arc::new(ImageBuffer::from_pixel(1, 1, Rgba([0, 0, 0, 255])))
+                });
                 layers.push(CompositorLayer {
                     clip: (*clip).clone(),
                     frame,
+                    yuv: yuv_opt,
                 });
             }
         }
@@ -751,7 +774,7 @@ impl VideoEngine {
                 _ => {
                     let eff_path = self.effective_playback_path(media_item).to_string();
                     let src_t = clip.map_timeline_to_source(timeline_time);
-                    self.resolve_layer_source_frame(
+                    let (rgba_opt, yuv_opt) = self.resolve_layer_source_frame(
                         clip,
                         &eff_path,
                         src_t,
@@ -760,7 +783,8 @@ impl VideoEngine {
                         layer_idx == 0,
                         canvas_w,
                         canvas_h,
-                    )
+                    );
+                    rgba_opt.or_else(|| yuv_opt.map(|y| Arc::new(y.to_rgba_image())))
                 }
             };
 

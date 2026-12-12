@@ -9,11 +9,55 @@ use trim_core::lru::LruCache;
 use trim_core::media::MediaType;
 use trim_core::project::Project;
 
+/// Tightly packed YUV420p planar frame planes for direct GPU upload and shader conversion.
+#[derive(Clone, Debug)]
+pub struct Yuv420pPlanes {
+    pub width: u32,
+    pub height: u32,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+}
+
+impl Yuv420pPlanes {
+    /// Converts YUV420p planes to an `RgbaImage` (BT.709 studio-to-full) for CPU fallback paths.
+    pub fn to_rgba_image(&self) -> RgbaImage {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let uv_w = w.div_ceil(2);
+        let mut rgba = vec![255u8; w.saturating_mul(h).saturating_mul(4)];
+        for py in 0..h {
+            let y_row = py * w;
+            let uv_row = (py / 2) * uv_w;
+            for px in 0..w {
+                let y_val = self.y.get(y_row + px).copied().unwrap_or(16) as f32;
+                let u_val = self.u.get(uv_row + px / 2).copied().unwrap_or(128) as f32;
+                let v_val = self.v.get(uv_row + px / 2).copied().unwrap_or(128) as f32;
+                let y_adj = (y_val - 16.0) * (255.0 / 219.0);
+                let u_adj = (u_val - 128.0) * (255.0 / 224.0);
+                let v_adj = (v_val - 128.0) * (255.0 / 224.0);
+                let r = (y_adj + 1.5748 * v_adj).round().clamp(0.0, 255.0) as u8;
+                let g = (y_adj - 0.187_324 * u_adj - 0.468_124 * v_adj)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let b = (y_adj + 1.8556 * u_adj).round().clamp(0.0, 255.0) as u8;
+                let off = (y_row + px) * 4;
+                rgba[off] = r;
+                rgba[off + 1] = g;
+                rgba[off + 2] = b;
+            }
+        }
+        ImageBuffer::from_raw(self.width, self.height, rgba)
+            .unwrap_or_else(|| ImageBuffer::new(1, 1))
+    }
+}
+
 /// Decoded raw frame and clip metadata for a single visible timeline track layer.
 #[derive(Clone, Debug)]
 pub struct CompositorLayer {
     pub clip: Clip,
     pub frame: Arc<RgbaImage>,
+    pub yuv: Option<Arc<Yuv420pPlanes>>,
 }
 
 /// Parsed 3D `.cube` LUT unwrapped into a 2D RGBA8 strip texture of dimensions `(size * size, size)`.

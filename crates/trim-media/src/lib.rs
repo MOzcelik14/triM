@@ -44,7 +44,7 @@ pub use transcribe::{
 pub use video::{
     calculate_preview_size, decode_frame_raw, generate_title_image, parse_cube_lut_file,
     parse_cube_lut_str, AsyncFrameDecoder, CompositorLayer, CubeLut3D, PlaybackStreamer,
-    VideoEngine, VideoFrameDecoder,
+    VideoEngine, VideoFrameDecoder, Yuv420pPlanes,
 };
 pub use voiceover::VoiceoverRecorder;
 pub use waveform::WaveformGenerator;

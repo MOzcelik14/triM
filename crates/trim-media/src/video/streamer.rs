@@ -27,6 +27,7 @@ pub fn calculate_preview_size(width: u32, height: u32) -> (u32, u32) {
 }
 
 pub type DecodedFrame = (f64, Arc<RgbaImage>);
+pub type LayerFrameSample = (Option<Arc<RgbaImage>>, Option<Arc<crate::Yuv420pPlanes>>);
 pub type FrameCacheMap = Arc<RwLock<LruCache<(String, u64), Arc<RgbaImage>>>>;
 
 /// Fast, single-frame raw RGBA extraction via ffmpeg pipe at 640x360 preview resolution.
@@ -125,13 +126,17 @@ pub struct PlaybackStreamer {
     active_path: Option<String>,
     active_clip_id: Option<String>,
     frame_rx: Option<Receiver<(f64, Arc<RgbaImage>)>>,
+    yuv_rx: Option<Receiver<(f64, crate::prism_backend::PrismStreamPayload)>>,
     stop_flag: Option<Arc<AtomicBool>>,
     pub(super) active_child: Option<Arc<Mutex<Option<crate::ffmpeg::ChildGuard>>>>,
     child_handle: Option<std::thread::JoinHandle<()>>,
     current_frame: Option<Arc<RgbaImage>>,
+    current_yuv: Option<Arc<crate::Yuv420pPlanes>>,
     last_pts: f64,
     pending_future_frame: Option<(f64, Arc<RgbaImage>)>,
+    pending_future_yuv: Option<(f64, crate::prism_backend::PrismStreamPayload)>,
     is_reversed: bool,
+    prefer_yuv: bool,
     started_at: std::time::Instant,
     frames_delivered: u64,
     frame_pool: crate::frame_pool::FrameBufferPool,
@@ -149,13 +154,17 @@ impl Default for PlaybackStreamer {
             active_path: None,
             active_clip_id: None,
             frame_rx: None,
+            yuv_rx: None,
             stop_flag: None,
             active_child: None,
             child_handle: None,
             current_frame: None,
+            current_yuv: None,
             last_pts: 0.0,
             pending_future_frame: None,
+            pending_future_yuv: None,
             is_reversed: false,
+            prefer_yuv: false,
             started_at: std::time::Instant::now(),
             frames_delivered: 0,
             frame_pool: crate::frame_pool::FrameBufferPool::new(16),
@@ -168,8 +177,12 @@ impl PlaybackStreamer {
         Self::default()
     }
 
+    pub fn set_prefer_yuv(&mut self, prefer: bool) {
+        self.prefer_yuv = prefer;
+    }
+
     pub fn is_active(&self) -> bool {
-        self.frame_rx.is_some()
+        self.frame_rx.is_some() || self.yuv_rx.is_some()
     }
 
     pub fn is_reversed(&self) -> bool {
@@ -264,6 +277,12 @@ impl PlaybackStreamer {
 
         // Bounded queue of 60 frames (~2.0 seconds buffer)
         let (tx, rx): (SyncSender<DecodedFrame>, Receiver<DecodedFrame>) = sync_channel(60);
+        let (yuv_tx_opt, yuv_rx_opt) = if self.prefer_yuv && !reverse {
+            let (ytx, yrx) = sync_channel(60);
+            (Some(ytx), Some(yrx))
+        } else {
+            (None, None)
+        };
 
         let thread_path = path_str.clone();
         let thread_fps = if fps > 1.0 { fps } else { 30.0 };
@@ -276,7 +295,23 @@ impl PlaybackStreamer {
             );
 
             if !reverse {
-                if matches!(
+                if let Some(ref ytx) = yuv_tx_opt {
+                    if matches!(
+                        crate::prism_backend::stream_forward_prism_with_yuv(
+                            &thread_path,
+                            source_start_time,
+                            tw,
+                            th,
+                            &stop_clone,
+                            ytx,
+                            &pool,
+                        ),
+                        Ok(true)
+                    ) {
+                        return;
+                    }
+                    drop(yuv_tx_opt);
+                } else if matches!(
                     crate::prism_backend::stream_forward_prism(
                         &thread_path,
                         source_start_time,
@@ -509,6 +544,7 @@ impl PlaybackStreamer {
         self.active_path = Some(path_str);
         self.active_clip_id = Some(clip_str);
         self.frame_rx = Some(rx);
+        self.yuv_rx = yuv_rx_opt;
         self.stop_flag = Some(stop_flag);
         self.active_child = Some(active_child);
         self.child_handle = Some(handle);
@@ -516,20 +552,63 @@ impl PlaybackStreamer {
     }
 
     /// Fetches the frame matching target time from the stream receiver with accurate PTS pacing.
-    pub fn get_frame_for_time(&mut self, target_source_time: f64) -> Option<Arc<RgbaImage>> {
+    fn advance_stream(&mut self, target_source_time: f64) {
         let is_rev = self.is_reversed;
-        // First check if pending future frame is now due
-        if let Some((pts, _)) = &self.pending_future_frame {
-            let is_due = if is_rev {
-                *pts >= target_source_time - 0.005
+        let is_due_pts = |pts: f64| -> bool {
+            if is_rev {
+                pts >= target_source_time - 0.005
             } else {
-                *pts <= target_source_time + 0.005
-            };
-            if is_due {
+                pts <= target_source_time + 0.005
+            }
+        };
+
+        // 1. Advance YUV/Mixed stream if active (used for GPU YUV420p playback).
+        if self.yuv_rx.is_some() || self.pending_future_yuv.is_some() {
+            if let Some((pts, _)) = &self.pending_future_yuv {
+                if is_due_pts(*pts) {
+                    if let Some((p, payload)) = self.pending_future_yuv.take() {
+                        self.apply_stream_payload(p, payload);
+                    }
+                }
+            }
+            if self.pending_future_yuv.is_none() {
+                let mut disconnected = false;
+                if let Some(rx) = self.yuv_rx.take() {
+                    loop {
+                        match rx.try_recv() {
+                            Ok((pts, payload)) => {
+                                if is_due_pts(pts) {
+                                    self.apply_stream_payload(pts, payload);
+                                } else {
+                                    self.pending_future_yuv = Some((pts, payload));
+                                    break;
+                                }
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                disconnected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !disconnected {
+                        self.yuv_rx = Some(rx);
+                    }
+                }
+            }
+            if self.current_yuv.is_some() || self.current_frame.is_some() {
+                return;
+            }
+        }
+
+        // 2. Advance RGBA stream (FFmpeg / reverse / non-YUV path).
+        if let Some((pts, _)) = &self.pending_future_frame {
+            if is_due_pts(*pts) {
                 if let Some((p, frame)) = self.pending_future_frame.take() {
                     if let Some(old) = self.current_frame.replace(frame) {
                         self.frame_pool.recycle_arc(old);
                     }
+                    self.current_yuv = None;
                     self.last_pts = p;
                     self.frames_delivered += 1;
                 }
@@ -539,26 +618,66 @@ impl PlaybackStreamer {
         if self.pending_future_frame.is_none() {
             if let Some(rx) = &self.frame_rx {
                 while let Ok((pts, frame)) = rx.try_recv() {
-                    let is_due = if is_rev {
-                        pts >= target_source_time - 0.005
-                    } else {
-                        pts <= target_source_time + 0.005
-                    };
-                    if is_due {
+                    if is_due_pts(pts) {
                         if let Some(old) = self.current_frame.replace(frame) {
                             self.frame_pool.recycle_arc(old);
                         }
+                        self.current_yuv = None;
                         self.last_pts = pts;
                         self.frames_delivered += 1;
                     } else {
-                        // Future frame: retain until timeline reaches this timestamp
                         self.pending_future_frame = Some((pts, frame));
                         break;
                     }
                 }
             }
         }
+    }
+
+    fn apply_stream_payload(
+        &mut self,
+        pts: f64,
+        payload: crate::prism_backend::PrismStreamPayload,
+    ) {
+        match payload {
+            crate::prism_backend::PrismStreamPayload::Rgba(frame) => {
+                if let Some(old) = self.current_frame.replace(frame) {
+                    self.frame_pool.recycle_arc(old);
+                }
+                self.current_yuv = None;
+            }
+            crate::prism_backend::PrismStreamPayload::Yuv(yuv) => {
+                if let Some(old) = self.current_frame.take() {
+                    self.frame_pool.recycle_arc(old);
+                }
+                self.current_yuv = Some(yuv);
+            }
+        }
+        self.last_pts = pts;
+        self.frames_delivered += 1;
+    }
+
+    pub fn get_frame_for_time(&mut self, target_source_time: f64) -> Option<Arc<RgbaImage>> {
+        self.advance_stream(target_source_time);
+        if self.current_frame.is_none() {
+            if let Some(yuv) = &self.current_yuv {
+                self.current_frame = Some(Arc::new(yuv.to_rgba_image()));
+            }
+        }
         self.current_frame.clone()
+    }
+
+    /// Returns `(rgba_opt, yuv_opt)` without eagerly converting YUV420p planes on the CPU.
+    pub fn get_layer_frame_for_time(
+        &mut self,
+        target_source_time: f64,
+    ) -> Option<LayerFrameSample> {
+        self.advance_stream(target_source_time);
+        if self.current_yuv.is_some() || self.current_frame.is_some() {
+            Some((self.current_frame.clone(), self.current_yuv.clone()))
+        } else {
+            None
+        }
     }
 
     /// Returns the current frame alongside its decoded presentation timestamp (PTS).
@@ -598,6 +717,7 @@ impl PlaybackStreamer {
         };
         self.active_child = None;
         self.frame_rx = None;
+        self.yuv_rx = None;
         self.stop_flag = None;
         if let Some(handle) = self.child_handle.take() {
             if had_child || handle.is_finished() {
@@ -611,9 +731,11 @@ impl PlaybackStreamer {
         if let Some((_, old)) = self.pending_future_frame.take() {
             self.frame_pool.recycle_arc(old);
         }
+        self.pending_future_yuv = None;
         if let Some(old) = self.current_frame.take() {
             self.frame_pool.recycle_arc(old);
         }
+        self.current_yuv = None;
         self.frames_delivered = 0;
     }
 

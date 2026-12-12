@@ -25,7 +25,10 @@ uniform sampler2D u_frame_tex;
 uniform sampler2D u_lut_tex;
 uniform sampler2D u_backdrop_tex;
 uniform sampler2D u_mask_tex;
+uniform sampler2D u_tex_u;
+uniform sampler2D u_tex_v;
 
+uniform int u_is_yuv;
 uniform int u_has_mask;
 uniform int u_blend_mode;
 uniform int u_is_adjustment_layer;
@@ -80,6 +83,22 @@ uniform vec2 u_cp_bl;
 uniform float u_glitch_intensity;
 uniform float u_light_leak;
 uniform float u_time_seed;
+
+vec4 sample_frame(vec2 uv_coord) {
+    if (u_is_yuv == 0) {
+        return texture(u_frame_tex, uv_coord);
+    }
+    float y = texture(u_frame_tex, uv_coord).r;
+    float u = texture(u_tex_u, uv_coord).r - 0.5;
+    float v = texture(u_tex_v, uv_coord).r - 0.5;
+    float y_adj = (y - 16.0 / 255.0) * (255.0 / 219.0);
+    float u_adj = u * (255.0 / 224.0);
+    float v_adj = v * (255.0 / 224.0);
+    float r = clamp(y_adj + 1.5748 * v_adj, 0.0, 1.0);
+    float g = clamp(y_adj - 0.187324 * u_adj - 0.468124 * v_adj, 0.0, 1.0);
+    float b = clamp(y_adj + 1.8556 * u_adj, 0.0, 1.0);
+    return vec4(r, g, b, 1.0);
+}
 
 float log_to_linear_chan(float x, int p) {
     if (p == 1) { // Sony S-Log3
@@ -238,21 +257,21 @@ void main() {
         local_uv = uv;
 
         vec2 texel_step = vec2(1.0) / max(u_clip_size, vec2(1.0));
-        vec4 texel = texture(u_frame_tex, uv);
+        vec4 texel = sample_frame(uv);
         rgb = texel.rgb;
         a = texel.a * u_opacity;
 
         if (u_chromatic_aberration > 0.001) {
             vec2 ca_vec = (uv - vec2(0.5)) * (u_chromatic_aberration * 0.025);
-            float r_ca = texture(u_frame_tex, clamp(uv + ca_vec, 0.0, 1.0)).r;
-            float b_ca = texture(u_frame_tex, clamp(uv - ca_vec, 0.0, 1.0)).b;
+            float r_ca = sample_frame(clamp(uv + ca_vec, 0.0, 1.0)).r;
+            float b_ca = sample_frame(clamp(uv - ca_vec, 0.0, 1.0)).b;
             rgb = vec3(r_ca, rgb.g, b_ca);
         }
 
         if (u_glitch_intensity > 0.001) {
             float shift = u_glitch_intensity * 0.028 * sin(uv.y * 42.0 + u_time_seed * 17.0);
-            float r_g = texture(u_frame_tex, clamp(uv + vec2(shift, 0.0), 0.0, 1.0)).r;
-            float b_g = texture(u_frame_tex, clamp(uv - vec2(shift, 0.0), 0.0, 1.0)).b;
+            float r_g = sample_frame(clamp(uv + vec2(shift, 0.0), 0.0, 1.0)).r;
+            float b_g = sample_frame(clamp(uv - vec2(shift, 0.0), 0.0, 1.0)).b;
             rgb = vec3(r_g, rgb.g, b_g);
         }
 
@@ -260,23 +279,23 @@ void main() {
             vec2 r1 = texel_step * u_blur * 1.4;
             vec2 r2 = texel_step * u_blur * 2.8;
             vec3 acc = rgb * 0.24;
-            acc += texture(u_frame_tex, clamp(uv + vec2(r1.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-            acc += texture(u_frame_tex, clamp(uv - vec2(r1.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-            acc += texture(u_frame_tex, clamp(uv + vec2(0.0, r1.y), 0.0, 1.0)).rgb * 0.12;
-            acc += texture(u_frame_tex, clamp(uv - vec2(0.0, r1.y), 0.0, 1.0)).rgb * 0.12;
-            acc += texture(u_frame_tex, clamp(uv + vec2(r2.x, r2.y), 0.0, 1.0)).rgb * 0.07;
-            acc += texture(u_frame_tex, clamp(uv + vec2(-r2.x, r2.y), 0.0, 1.0)).rgb * 0.07;
-            acc += texture(u_frame_tex, clamp(uv + vec2(r2.x, -r2.y), 0.0, 1.0)).rgb * 0.07;
-            acc += texture(u_frame_tex, clamp(uv + vec2(-r2.x, -r2.y), 0.0, 1.0)).rgb * 0.07;
+            acc += sample_frame(clamp(uv + vec2(r1.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+            acc += sample_frame(clamp(uv - vec2(r1.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+            acc += sample_frame(clamp(uv + vec2(0.0, r1.y), 0.0, 1.0)).rgb * 0.12;
+            acc += sample_frame(clamp(uv - vec2(0.0, r1.y), 0.0, 1.0)).rgb * 0.12;
+            acc += sample_frame(clamp(uv + vec2(r2.x, r2.y), 0.0, 1.0)).rgb * 0.07;
+            acc += sample_frame(clamp(uv + vec2(-r2.x, r2.y), 0.0, 1.0)).rgb * 0.07;
+            acc += sample_frame(clamp(uv + vec2(r2.x, -r2.y), 0.0, 1.0)).rgb * 0.07;
+            acc += sample_frame(clamp(uv + vec2(-r2.x, -r2.y), 0.0, 1.0)).rgb * 0.07;
             rgb = acc;
         }
 
         if (u_sharpen > 0.001) {
             vec3 n_avg = (
-                texture(u_frame_tex, clamp(uv + vec2(texel_step.x, 0.0), 0.0, 1.0)).rgb +
-                texture(u_frame_tex, clamp(uv - vec2(texel_step.x, 0.0), 0.0, 1.0)).rgb +
-                texture(u_frame_tex, clamp(uv + vec2(0.0, texel_step.y), 0.0, 1.0)).rgb +
-                texture(u_frame_tex, clamp(uv - vec2(0.0, texel_step.y), 0.0, 1.0)).rgb
+                sample_frame(clamp(uv + vec2(texel_step.x, 0.0), 0.0, 1.0)).rgb +
+                sample_frame(clamp(uv - vec2(texel_step.x, 0.0), 0.0, 1.0)).rgb +
+                sample_frame(clamp(uv + vec2(0.0, texel_step.y), 0.0, 1.0)).rgb +
+                sample_frame(clamp(uv - vec2(0.0, texel_step.y), 0.0, 1.0)).rgb
             ) * 0.25;
             rgb = clamp(rgb + (rgb - n_avg) * (u_sharpen * 1.8), 0.0, 1.0);
         }

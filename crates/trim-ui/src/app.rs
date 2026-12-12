@@ -426,6 +426,9 @@ impl TrimApp {
             .gl
             .as_ref()
             .and_then(|gl| crate::gpu_compositor::GpuCompositor::new(gl.clone()));
+        app.media
+            .video_engine
+            .set_prefer_gpu_yuv(app.monitor.gpu_compositor.is_some());
         app.tools.snap_enabled = prefs.snap_enabled_by_default;
         app.media.use_proxies = prefs.use_proxies_by_default;
 

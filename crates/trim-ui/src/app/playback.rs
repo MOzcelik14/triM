@@ -273,6 +273,7 @@ impl TrimApp {
             }
             log::warn!("GPU Compositor çalışma zamanı hatası; CPU fallback moduna geçiliyor.");
             self.monitor.gpu_compositor = None;
+            self.media.video_engine.set_prefer_gpu_yuv(false);
         }
 
         self.monitor.monitor_gpu_texture_id = None;

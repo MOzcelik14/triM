@@ -32,6 +32,11 @@ pub struct GpuCompositor {
     fbo_height: u32,
     layer_texture: glow::Texture,
     layer_tex_dims: (u32, u32),
+    yuv_y_texture: glow::Texture,
+    yuv_u_texture: glow::Texture,
+    yuv_v_texture: glow::Texture,
+    yuv_y_dims: (u32, u32),
+    yuv_uv_dims: (u32, u32),
     lut_texture: glow::Texture,
     lut_cache: trim_core::lru::LruCache<String, Option<CubeLut3D>>,
     uploaded_lut_path: Option<String>,
@@ -357,6 +362,31 @@ impl GpuCompositor {
 
             let max_tex_size = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(256);
 
+            let yuv_y_texture = match Self::create_r8_texture(&gl, 640, 360) {
+                Ok(t) => t,
+                Err(e) => {
+                    log::error!("GPU Compositor: YUV Y dokusu oluşturulamadı: {}", e);
+                    return None;
+                }
+            };
+            let yuv_u_texture = match Self::create_r8_texture(&gl, 320, 180) {
+                Ok(t) => t,
+                Err(e) => {
+                    log::error!("GPU Compositor: YUV U dokusu oluşturulamadı: {}", e);
+                    gl.delete_texture(yuv_y_texture);
+                    return None;
+                }
+            };
+            let yuv_v_texture = match Self::create_r8_texture(&gl, 320, 180) {
+                Ok(t) => t,
+                Err(e) => {
+                    log::error!("GPU Compositor: YUV V dokusu oluşturulamadı: {}", e);
+                    gl.delete_texture(yuv_u_texture);
+                    gl.delete_texture(yuv_y_texture);
+                    return None;
+                }
+            };
+
             Some(Self {
                 gl,
                 program,
@@ -373,6 +403,11 @@ impl GpuCompositor {
                 fbo_height,
                 layer_texture,
                 layer_tex_dims: (640, 360),
+                yuv_y_texture,
+                yuv_u_texture,
+                yuv_v_texture,
+                yuv_y_dims: (640, 360),
+                yuv_uv_dims: (320, 180),
                 lut_texture,
                 lut_cache: trim_core::lru::LruCache::with_capacity(16),
                 uploaded_lut_path: None,
@@ -399,6 +434,126 @@ impl GpuCompositor {
         height: u32,
     ) -> Result<glow::Texture, String> {
         Self::create_texture_with_format(gl, width, height, glow::RGBA8 as i32)
+    }
+
+    unsafe fn create_r8_texture(
+        gl: &glow::Context,
+        width: u32,
+        height: u32,
+    ) -> Result<glow::Texture, String> {
+        let tex = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::R8 as i32,
+            width as i32,
+            height as i32,
+            0,
+            glow::RED,
+            glow::UNSIGNED_BYTE,
+            None,
+        );
+        Ok(tex)
+    }
+
+    unsafe fn upload_r8_plane(
+        gl: &glow::Context,
+        unit: u32,
+        tex: glow::Texture,
+        dims: &mut (u32, u32),
+        w: u32,
+        h: u32,
+        data: &[u8],
+    ) {
+        gl.active_texture(unit);
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        if *dims == (w, h) {
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                w as i32,
+                h as i32,
+                glow::RED,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(data),
+            );
+        } else {
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::R8 as i32,
+                w as i32,
+                h as i32,
+                0,
+                glow::RED,
+                glow::UNSIGNED_BYTE,
+                Some(data),
+            );
+            *dims = (w, h);
+        }
+    }
+
+    unsafe fn upload_layer_yuv(&mut self, yuv: &trim_media::Yuv420pPlanes) {
+        let w = yuv.width;
+        let h = yuv.height;
+        let uv_w = w.div_ceil(2);
+        let uv_h = h.div_ceil(2);
+        Self::upload_r8_plane(
+            &self.gl,
+            glow::TEXTURE0,
+            self.yuv_y_texture,
+            &mut self.yuv_y_dims,
+            w,
+            h,
+            &yuv.y,
+        );
+        let mut uv_dims = self.yuv_uv_dims;
+        Self::upload_r8_plane(
+            &self.gl,
+            glow::TEXTURE4,
+            self.yuv_u_texture,
+            &mut uv_dims,
+            uv_w,
+            uv_h,
+            &yuv.u,
+        );
+        let mut v_dims = self.yuv_uv_dims;
+        Self::upload_r8_plane(
+            &self.gl,
+            glow::TEXTURE5,
+            self.yuv_v_texture,
+            &mut v_dims,
+            uv_w,
+            uv_h,
+            &yuv.v,
+        );
+        self.yuv_uv_dims = uv_dims;
+        self.gl.active_texture(glow::TEXTURE0);
     }
 
     unsafe fn create_texture_with_format(
@@ -930,6 +1085,12 @@ impl GpuCompositor {
             if let Some(loc) = self.gl.get_uniform_location(self.program, "u_mask_tex") {
                 self.gl.uniform_1_i32(Some(&loc), 3);
             }
+            if let Some(loc) = self.gl.get_uniform_location(self.program, "u_tex_u") {
+                self.gl.uniform_1_i32(Some(&loc), 4);
+            }
+            if let Some(loc) = self.gl.get_uniform_location(self.program, "u_tex_v") {
+                self.gl.uniform_1_i32(Some(&loc), 5);
+            }
 
             let mut skip_next = false;
             for (idx, layer) in layers.iter().enumerate() {
@@ -937,10 +1098,15 @@ impl GpuCompositor {
                     skip_next = false;
                     continue;
                 }
+                let (src_w, src_h) = if let Some(yuv) = &layer.yuv {
+                    (yuv.width, yuv.height)
+                } else {
+                    (layer.frame.width(), layer.frame.height())
+                };
                 let Some(u) = LayerUniforms::from_clip(
                     &layer.clip,
-                    layer.frame.width(),
-                    layer.frame.height(),
+                    src_w,
+                    src_h,
                     logical_w,
                     logical_h,
                     current_time,
@@ -976,8 +1142,33 @@ impl GpuCompositor {
                     self.gl.enable(glow::BLEND);
                 }
 
+                let mut layer_is_yuv = false;
                 if !u.is_adjustment_layer {
-                    self.upload_layer_frame(&layer.frame, &layer.clip);
+                    let has_cpu_curves = layer
+                        .clip
+                        .custom_curves
+                        .as_ref()
+                        .is_some_and(|c| !c.is_identity())
+                        || layer
+                            .clip
+                            .hsl_curves
+                            .as_ref()
+                            .is_some_and(|c| !c.is_identity())
+                        || layer.clip.hsl_qualifier.as_ref().is_some_and(|q| q.enabled);
+                    if let Some(yuv) = &layer.yuv {
+                        if !has_cpu_curves {
+                            self.upload_layer_yuv(yuv);
+                            layer_is_yuv = true;
+                        } else {
+                            let rgba = yuv.to_rgba_image();
+                            self.upload_layer_frame(&rgba, &layer.clip);
+                        }
+                    } else {
+                        self.upload_layer_frame(&layer.frame, &layer.clip);
+                    }
+                }
+                if let Some(loc) = self.gl.get_uniform_location(self.program, "u_is_yuv") {
+                    self.gl.uniform_1_i32(Some(&loc), i32::from(layer_is_yuv));
                 }
                 let has_mask = if layer.clip.track_matte_above && idx + 1 < layers.len() {
                     skip_next = true;
@@ -1315,6 +1506,9 @@ impl GpuCompositor {
             gl.delete_framebuffer(self.scope_fbo);
             gl.delete_texture(self.scope_texture);
             gl.delete_texture(self.mask_texture);
+            gl.delete_texture(self.yuv_v_texture);
+            gl.delete_texture(self.yuv_u_texture);
+            gl.delete_texture(self.yuv_y_texture);
             gl.delete_texture(self.layer_texture);
             gl.delete_texture(self.lut_texture);
             gl.delete_framebuffer(self.backdrop_fbo);
