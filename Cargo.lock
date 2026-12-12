@@ -2248,7 +2248,7 @@ dependencies = [
 [[package]]
 name = "media-audio"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#e57372ac1651e0e022279ef3c5deda6fdfc6cce8"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#ec8c64187d6a9a1e834efa38b68d0797ca8efc4d"
 dependencies = [
  "media-core",
 ]
@@ -2256,7 +2256,7 @@ dependencies = [
 [[package]]
 name = "media-codecs"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#e57372ac1651e0e022279ef3c5deda6fdfc6cce8"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#ec8c64187d6a9a1e834efa38b68d0797ca8efc4d"
 dependencies = [
  "media-audio",
  "media-core",
@@ -2276,7 +2276,7 @@ dependencies = [
 [[package]]
 name = "media-container"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#e57372ac1651e0e022279ef3c5deda6fdfc6cce8"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#ec8c64187d6a9a1e834efa38b68d0797ca8efc4d"
 dependencies = [
  "media-core",
  "media-io",
@@ -2285,12 +2285,12 @@ dependencies = [
 [[package]]
 name = "media-core"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#e57372ac1651e0e022279ef3c5deda6fdfc6cce8"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#ec8c64187d6a9a1e834efa38b68d0797ca8efc4d"
 
 [[package]]
 name = "media-engine"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#e57372ac1651e0e022279ef3c5deda6fdfc6cce8"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#ec8c64187d6a9a1e834efa38b68d0797ca8efc4d"
 dependencies = [
  "media-audio",
  "media-codecs",
@@ -2303,7 +2303,7 @@ dependencies = [
 [[package]]
 name = "media-io"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#e57372ac1651e0e022279ef3c5deda6fdfc6cce8"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#ec8c64187d6a9a1e834efa38b68d0797ca8efc4d"
 dependencies = [
  "media-core",
 ]
@@ -2311,7 +2311,7 @@ dependencies = [
 [[package]]
 name = "media-video"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#e57372ac1651e0e022279ef3c5deda6fdfc6cce8"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#ec8c64187d6a9a1e834efa38b68d0797ca8efc4d"
 dependencies = [
  "media-core",
 ]
@@ -3943,7 +3943,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",
