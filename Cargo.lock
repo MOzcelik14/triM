@@ -3818,6 +3818,7 @@ dependencies = [
  "log",
  "media-audio",
  "media-codecs",
+ "media-container",
  "media-core",
  "media-engine",
  "media-video",

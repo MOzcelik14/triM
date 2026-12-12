@@ -284,6 +284,7 @@ impl PlaybackStreamer {
                         th,
                         &stop_clone,
                         &tx,
+                        &pool,
                     ),
                     Ok(true)
                 ) {

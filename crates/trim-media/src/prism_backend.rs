@@ -1,10 +1,11 @@
 //! Strangler-pattern adapter connecting `triM` to **prisM. Engine** for
 //! zero-FFmpeg container probing, frame-accurate seeking, and MP4 export.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use image::{RgbImage, RgbaImage};
 
@@ -16,15 +17,148 @@ use media_video::{
     scale_video_frame_pooled, yuv420p_to_rgba8_pooled, FramePool, PixelFormat, ScaleAlgorithm,
     VideoFramePool,
 };
+use trim_core::lru::LruCache;
 use trim_core::media::{MediaItem, MediaType as TrimMediaType};
+
+use crate::frame_pool::FrameBufferPool;
 
 /// Shared bounded frame pool used by `prism_backend` decode/scale calls.
 const MAX_VIDEO_DIM: u32 = 16_384;
 const MAX_FILMSTRIP_STRIP_W: u32 = 32_768;
+const SEEK_POOL_CAPACITY: usize = 4;
 
 fn shared_pool() -> &'static VideoFramePool {
     static POOL: OnceLock<VideoFramePool> = OnceLock::new();
     POOL.get_or_init(|| VideoFramePool::new(8, 128 * 1024 * 1024))
+}
+
+struct PrismSessionEntry {
+    session: MediaSession<Box<dyn media_container::Demuxer>>,
+    stream_id: media_core::StreamId,
+    time_base: TimeBase,
+    file_len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn video_seek_pool() -> &'static Mutex<LruCache<PathBuf, PrismSessionEntry>> {
+    static POOL: OnceLock<Mutex<LruCache<PathBuf, PrismSessionEntry>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(LruCache::with_capacity(SEEK_POOL_CAPACITY)))
+}
+
+fn audio_seek_pool() -> &'static Mutex<LruCache<PathBuf, PrismSessionEntry>> {
+    static POOL: OnceLock<Mutex<LruCache<PathBuf, PrismSessionEntry>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(LruCache::with_capacity(SEEK_POOL_CAPACITY)))
+}
+
+fn file_fingerprint(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()))
+}
+
+fn take_or_open_session(
+    pool: &Mutex<LruCache<PathBuf, PrismSessionEntry>>,
+    path: &Path,
+    media_type: MediaType,
+) -> Result<Option<(PrismSessionEntry, bool)>, String> {
+    let fp = file_fingerprint(path);
+    if let Some((file_len, modified)) = fp {
+        if let Some(entry) = pool
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.remove(&path.to_path_buf()))
+            .filter(|e| e.file_len == file_len && e.modified == modified)
+        {
+            return Ok(Some((entry, true)));
+        }
+    }
+
+    let session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == media_type)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(stream.id) {
+        return Ok(None);
+    }
+
+    let (file_len, modified) = fp.unwrap_or((0, None));
+    Ok(Some((
+        PrismSessionEntry {
+            session,
+            stream_id: stream.id,
+            time_base: stream.time_base,
+            file_len,
+            modified,
+        },
+        false,
+    )))
+}
+
+fn return_session(
+    pool: &Mutex<LruCache<PathBuf, PrismSessionEntry>>,
+    path: &Path,
+    entry: PrismSessionEntry,
+) {
+    if let Ok(mut cache) = pool.lock() {
+        cache.insert(path.to_path_buf(), entry);
+    }
+}
+
+fn copy_rgba_frame_to_pooled_vec(
+    frame: &media_video::VideoFrame,
+    frame_pool: &FrameBufferPool,
+) -> Result<Vec<u8>, String> {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let row_bytes = w
+        .checked_mul(4)
+        .ok_or_else(|| "RGBA row size overflow".to_owned())?;
+    let total_bytes = row_bytes
+        .checked_mul(h)
+        .ok_or_else(|| "RGBA buffer size overflow".to_owned())?;
+    let plane = frame
+        .buffer
+        .plane(0)
+        .ok_or_else(|| "missing RGBA plane".to_owned())?;
+    let stride = plane.stride();
+    let data = plane.data();
+
+    let mut out = frame_pool.checkout(total_bytes);
+    if stride == row_bytes && data.len() >= total_bytes {
+        out.copy_from_slice(&data[..total_bytes]);
+        return Ok(out);
+    }
+
+    for y in 0..h {
+        let src_off = y
+            .checked_mul(stride)
+            .ok_or_else(|| "RGBA source offset overflow".to_owned())?;
+        let src_end = src_off
+            .checked_add(row_bytes)
+            .ok_or_else(|| "RGBA source end overflow".to_owned())?;
+        let dst_off = y
+            .checked_mul(row_bytes)
+            .ok_or_else(|| "RGBA dest offset overflow".to_owned())?;
+        let dst_end = dst_off + row_bytes;
+        let Some(src_row) = data.get(src_off..src_end) else {
+            frame_pool.checkin(out);
+            return Err("RGBA plane row out of bounds".to_owned());
+        };
+        out[dst_off..dst_end].copy_from_slice(src_row);
+    }
+    Ok(out)
 }
 
 /// Lightweight container/stream summary produced natively without spawning `ffprobe`.
@@ -166,34 +300,31 @@ pub fn decode_frame_prism(
     timestamp_secs: f64,
     target_size: Option<(u32, u32)>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-    let mut session = match MediaSession::open_path_builtin(path) {
-        Ok(s) => s,
-        Err(err) if err.is_unsupported() => return Ok(None),
-        Err(err) => return Err(err.to_string()),
-    };
-
-    let Some(video_stream) = session
-        .media_info()
-        .streams
-        .iter()
-        .find(|s| s.media_type == MediaType::Video)
-        .cloned()
+    let path_ref = path.as_ref();
+    let Some((mut entry, _reused)) =
+        take_or_open_session(video_seek_pool(), path_ref, MediaType::Video)?
     else {
         return Ok(None);
     };
 
-    if !session.has_decoder(video_stream.id) {
-        return Ok(None);
-    }
-
     let target_us = (timestamp_secs.max(0.0) * 1_000_000.0).round() as i64;
     let target_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
-        .rescale_to(video_stream.time_base)
-        .unwrap_or_else(|| Timestamp::new(0, video_stream.time_base));
+        .rescale_to(entry.time_base)
+        .unwrap_or_else(|| Timestamp::new(0, entry.time_base));
 
-    let decoded = match session.seek_frame_accurate(video_stream.id, target_ts, None) {
-        Ok(Some((_, DecodedFrame::Video(vf)))) => vf,
-        Ok(Some(_)) | Ok(None) => return Ok(None),
+    let seek_res = entry
+        .session
+        .seek_frame_accurate(entry.stream_id, target_ts, None);
+
+    let decoded = match seek_res {
+        Ok(Some((_, DecodedFrame::Video(vf)))) => {
+            return_session(video_seek_pool(), path_ref, entry);
+            vf
+        }
+        Ok(Some(_)) | Ok(None) => {
+            return_session(video_seek_pool(), path_ref, entry);
+            return Ok(None);
+        }
         Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
             return Ok(None);
         }
@@ -252,6 +383,7 @@ pub fn stream_forward_prism(
     target_h: u32,
     stop_flag: &AtomicBool,
     tx: &SyncSender<(f64, Arc<RgbaImage>)>,
+    frame_pool: &FrameBufferPool,
 ) -> Result<bool, String> {
     let mut session = match MediaSession::open_path_builtin(path) {
         Ok(s) => s,
@@ -353,11 +485,7 @@ pub fn stream_forward_prism(
 
         let w = final_frame.width;
         let h = final_frame.height;
-        let bytes = final_frame
-            .buffer
-            .plane(0)
-            .map(|p| p.data().to_vec())
-            .ok_or_else(|| "missing RGBA plane".to_owned())?;
+        let bytes = copy_rgba_frame_to_pooled_vec(&final_frame, frame_pool)?;
         pool.release(final_frame);
 
         if let Some(img) = RgbaImage::from_raw(w, h, bytes) {
@@ -759,33 +887,24 @@ pub fn extract_audio_stereo_pcm_prism(
 ) -> Result<Option<Vec<[i16; 2]>>, String> {
     const MAX_PCM_SAMPLES: usize = 128 * 1024 * 1024; // 512 MiB of [i16; 2]
 
-    let mut session = match MediaSession::open_path_builtin(path) {
-        Ok(s) => s,
-        Err(err) if err.is_unsupported() => return Ok(None),
-        Err(err) => return Err(err.to_string()),
-    };
-
-    let Some(audio_stream) = session
-        .media_info()
-        .streams
-        .iter()
-        .find(|s| s.media_type == MediaType::Audio)
-        .cloned()
+    let path_ref = path.as_ref();
+    let Some((mut entry, reused)) =
+        take_or_open_session(audio_seek_pool(), path_ref, MediaType::Audio)?
     else {
         return Ok(None);
     };
 
-    if !session.has_decoder(audio_stream.id) {
-        return Ok(None);
-    }
-
     let start_s = start_secs.unwrap_or(0.0).max(0.0);
-    if start_s > 0.05 {
+    if reused || start_s > 0.05 {
         let target_us = (start_s * 1_000_000.0).round() as i64;
         let seek_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
-            .rescale_to(audio_stream.time_base)
-            .unwrap_or_else(|| Timestamp::new(0, audio_stream.time_base));
-        if session.seek_keyframe(audio_stream.id, seek_ts).is_err() {
+            .rescale_to(entry.time_base)
+            .unwrap_or_else(|| Timestamp::new(0, entry.time_base));
+        if entry
+            .session
+            .seek_keyframe(entry.stream_id, seek_ts)
+            .is_err()
+        {
             return Ok(None);
         }
     }
@@ -803,7 +922,7 @@ pub fn extract_audio_stereo_pcm_prism(
         if samples.len() >= max_samples {
             break;
         }
-        match session.next_frame_for_stream(audio_stream.id) {
+        match entry.session.next_frame_for_stream(entry.stream_id) {
             Ok(DecodedFrame::Audio(af)) => {
                 let pts_secs = af
                     .info
@@ -855,6 +974,7 @@ pub fn extract_audio_stereo_pcm_prism(
         }
     }
 
+    return_session(audio_seek_pool(), path_ref, entry);
     if samples.is_empty() {
         Ok(None)
     } else {
@@ -1390,6 +1510,16 @@ mod tests {
             .expect("extract audio")
             .expect("pcm");
         assert!(pcm.len() > 10_000, "expected ~24000 stereo frames");
+
+        // Consecutive windowed read reuses audio_seek_pool cleanly.
+        let pcm_win2 =
+            super::extract_audio_stereo_pcm_prism(&mp4_path, 48_000, Some(0.5), Some(0.5))
+                .expect("extract audio window 2")
+                .expect("pcm window 2");
+        assert!(
+            pcm_win2.len() > 10_000,
+            "expected ~24000 stereo frames in window 2"
+        );
     }
 
     fn assert_malformed_handled(path: &std::path::Path) {
@@ -1441,5 +1571,70 @@ mod tests {
         ];
         std::fs::write(&corrupt_mkv, mkv_bytes).expect("write corrupt mkv");
         assert_malformed_handled(&corrupt_mkv);
+    }
+
+    #[test]
+    fn prism_backend_reuses_seek_pool_and_recycles_stream_buffers() {
+        use media_core::{FrameInfo, TimeBase};
+        use media_engine::{ExportConfig, ExportSession};
+        use media_video::{PixelFormat, VideoFrame};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mp4_path = dir.path().join("seek_pool_test.mp4");
+
+        let mut cfg = ExportConfig::new(32, 32, 30, 1);
+        cfg.video.qp = 0;
+        cfg.audio = None;
+        let mut session = ExportSession::create(&mp4_path, cfg).expect("create export");
+        let tb = TimeBase::new(1, 30).expect("tb");
+        for i in 0..4_i64 {
+            let mut info = FrameInfo::new(tb);
+            info.pts = Some(i);
+            info.duration = Some(1);
+            let vf = VideoFrame::allocate(32, 32, PixelFormat::Yuv420p, info).expect("vf");
+            session.push_video(&vf, None).expect("push");
+        }
+        session.finish(None).expect("finish");
+
+        // Repeated seeks on the same path hit PrismSeekPool cleanly.
+        for t in [0.0, 0.06, 0.03, 0.09] {
+            let (w, h, rgba) = decode_frame_prism(&mp4_path, t, Some((16, 16)))
+                .expect("decode")
+                .expect("frame");
+            assert_eq!((w, h), (16, 16));
+            assert_eq!(rgba.len(), 16 * 16 * 4);
+        }
+
+        // Stream forward using FrameBufferPool and recycle delivered frames.
+        let pool = crate::FrameBufferPool::new(4);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let path_str = mp4_path.to_string_lossy().to_string();
+        let ok =
+            super::stream_forward_prism(&path_str, 0.0, 16, 16, &stop, &tx, &pool).expect("stream");
+        assert!(ok);
+        drop(tx);
+
+        let mut count = 0usize;
+        while let Ok((_, frame)) = rx.recv() {
+            pool.recycle_arc(frame);
+            count += 1;
+        }
+        assert!(count >= 1);
+
+        // Second stream pass should hit the recycled buffers in `pool`.
+        let (tx2, rx2) = std::sync::mpsc::sync_channel(8);
+        let ok2 = super::stream_forward_prism(&path_str, 0.0, 16, 16, &stop, &tx2, &pool)
+            .expect("stream pass 2");
+        assert!(ok2);
+        drop(tx2);
+        while let Ok((_, frame)) = rx2.recv() {
+            pool.recycle_arc(frame);
+        }
+        let (_pooled, hits, _misses) = pool.stats();
+        assert!(
+            hits >= 1,
+            "expected FrameBufferPool reuse across streamed frames"
+        );
     }
 }

@@ -15,6 +15,7 @@ log = { workspace = true }
 uuid = { workspace = true }
 tempfile = { workspace = true }
 media-core = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
+media-container = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
 media-audio = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
 media-video = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
 media-codecs = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
