@@ -247,10 +247,19 @@ pub fn try_export_mp4_prism(
         ExportContainer::Mp4
     } else if lower_path.ends_with(".mkv") {
         ExportContainer::Mkv
+    } else if lower_path.ends_with(".webm") {
+        ExportContainer::Webm
     } else {
         return Ok(false);
     };
-    if preset.video_codec != "libx264" {
+    let codec_ok = match container {
+        ExportContainer::Mp4 | ExportContainer::Mkv => preset.video_codec == "libx264",
+        ExportContainer::Webm => matches!(
+            preset.video_codec.as_str(),
+            "libaom-av1" | "av1" | "libsvtav1" | "libx264" | ""
+        ),
+    };
+    if !codec_ok {
         return Ok(false);
     }
 
@@ -436,7 +445,6 @@ pub fn try_export_mp4_prism(
     let video_tb = TimeBase::new(fps_den, fps_num).map_err(|e| e.to_string())?;
     let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
     let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);
-    cfg.container = container;
     cfg.container = container;
     if expected_has_audio != Some(true) {
         cfg.audio = None;
@@ -1449,5 +1457,60 @@ mod tests {
             wav_session.media_info().streams[0].codec.codec_id,
             media_core::CodecId::Pcm
         );
+    }
+
+    #[test]
+    fn prism_export_writes_native_webm_av1() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_path = dir.path().join("src.mp4");
+        let webm_out = dir.path().join("out.webm");
+        write_synthetic_mp4(&src_path, 4);
+
+        let mut media = MediaItem::new(src_path.to_str().unwrap());
+        media.id = "m_webm".to_string();
+        media.media_type = MediaType::Video;
+        media.width = 32;
+        media.height = 32;
+        media.fps = 30.0;
+        media.duration = 0.133;
+
+        let mut track = Track::new("V1", TrackType::Video);
+        let mut clip = Clip::new("m_webm", 0.0, 0.133);
+        clip.source_in = 0.0;
+        track.clips.push(clip);
+
+        let mut project = Project::default();
+        project.media_pool.insert("m_webm".to_string(), media);
+        project.timeline.tracks.push(track);
+
+        let preset = ExportPreset {
+            video_codec: "libaom-av1".into(),
+            audio_codec: "libopus".into(),
+            width: Some(32),
+            height: Some(32),
+            fps: Some(30.0),
+            loudness_norm: LoudnessNorm::Off,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let (tx, _rx) = channel();
+
+        assert!(try_export_mp4_prism(
+            &project,
+            &preset,
+            webm_out.to_str().unwrap(),
+            None,
+            &cancel,
+            &tx
+        )
+        .expect("webm export"));
+
+        let webm_session = MediaSession::open_path_builtin(&webm_out).expect("open exported webm");
+        assert_eq!(webm_session.media_info().format_name, "webm");
+        assert!(webm_session
+            .media_info()
+            .streams
+            .iter()
+            .any(|s| s.codec.codec_id == media_core::CodecId::Av1));
     }
 }
