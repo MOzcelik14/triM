@@ -12,10 +12,10 @@ use std::sync::OnceLock;
 
 use media_audio::{convert_audio_frame, AudioFrame, ChannelLayout, SampleFormat, SampleLayout};
 use media_codecs::DecodedFrame;
-use media_core::{FrameInfo, MediaError, MediaType, TimeBase, Timestamp};
+use media_core::{CodecId, FrameInfo, MediaError, MediaType, TimeBase, Timestamp};
 use media_engine::{
-    CancellationToken, ExportConfig, ExportContainer, ExportSession, MediaSession,
-    OggOpusExportSession, WavExportSession,
+    remux_path_with_options, CancellationToken, ExportConfig, ExportContainer, ExportSession,
+    MediaSession, OggOpusExportSession, RemuxContainer, RemuxOptions, RemuxStats, WavExportSession,
 };
 use media_video::{
     scale_video_frame_pooled, FramePool, PixelFormat, ScaleAlgorithm, VideoFramePool,
@@ -232,6 +232,86 @@ struct ClipExportPlan {
 ///
 /// Returns `Ok(true)` when export completed natively, `Ok(false)` when FFmpeg
 /// fallback is required, or `Err(msg)` on cancellation or fatal I/O failure.
+/// Performs a lossless keyframe-aligned stream-copy remux (no video/audio re-encoding)
+/// from `input_path` to `output_path` using **prisM. Engine**.
+pub fn try_lossless_remux_prism(
+    input_path: impl AsRef<Path>,
+    output_path: impl AsRef<Path>,
+    container: RemuxContainer,
+    start_us: Option<i64>,
+    end_us: Option<i64>,
+    faststart: bool,
+    cancel: &AtomicBool,
+) -> Result<RemuxStats, String> {
+    let token = CancellationToken::new();
+    if cancel.load(Ordering::Relaxed) {
+        token.cancel();
+    }
+    let opts = RemuxOptions::new(container)
+        .with_faststart(faststart)
+        .with_range_us(start_us, end_us);
+    remux_path_with_options(input_path, output_path, opts, Some(&token)).map_err(|e| e.to_string())
+}
+
+fn is_lossless_copy_eligible(
+    plan: &ClipExportPlan,
+    preset: &ExportPreset,
+    src_w: u32,
+    src_h: u32,
+    target_w: u32,
+    target_h: u32,
+    container: ExportContainer,
+) -> bool {
+    if plan.source_start > 0.04
+        || (plan.speed - 1.0).abs() > 1e-4
+        || plan.muted
+        || (plan.volume - 1.0).abs() > 1e-4
+        || plan.fade_in > 1e-4
+        || plan.fade_out > 1e-4
+        || plan.brightness.abs() > 1e-4
+        || (plan.contrast - 1.0).abs() > 1e-4
+        || (plan.saturation - 1.0).abs() > 1e-4
+        || (plan.gamma - 1.0).abs() > 1e-4
+        || plan.temperature.abs() > 1e-4
+        || plan.tint.abs() > 1e-4
+        || plan.crop_left.abs() > 1e-4
+        || plan.crop_right.abs() > 1e-4
+        || plan.crop_top.abs() > 1e-4
+        || plan.crop_bottom.abs() > 1e-4
+        || target_w != src_w
+        || target_h != src_h
+        || preset.fps.is_some()
+        || preset.loudness_norm != LoudnessNorm::Off
+    {
+        return false;
+    }
+
+    let Ok(session) = MediaSession::open_path_builtin(&plan.file_path) else {
+        return false;
+    };
+    let streams = &session.media_info().streams;
+    let has_compatible_video = streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Video)
+        .is_some_and(|s| match container {
+            ExportContainer::Mp4 => s.codec.codec_id == CodecId::H264,
+            ExportContainer::Mkv => matches!(s.codec.codec_id, CodecId::H264 | CodecId::Av1),
+            ExportContainer::Webm => s.codec.codec_id == CodecId::Av1,
+        });
+    let has_compatible_audio = streams
+        .iter()
+        .filter(|s| s.media_type == MediaType::Audio)
+        .all(|s| match container {
+            ExportContainer::Mp4 => matches!(s.codec.codec_id, CodecId::Aac | CodecId::Mp3),
+            ExportContainer::Mkv => matches!(
+                s.codec.codec_id,
+                CodecId::Aac | CodecId::Opus | CodecId::Flac | CodecId::Mp3 | CodecId::Vorbis
+            ),
+            ExportContainer::Webm => matches!(s.codec.codec_id, CodecId::Opus | CodecId::Vorbis),
+        });
+    has_compatible_video && has_compatible_audio
+}
+
 pub fn try_export_mp4_prism(
     project: &Project,
     preset: &ExportPreset,
@@ -445,6 +525,33 @@ pub fn try_export_mp4_prism(
     } else {
         (src_fps_num, src_fps_den)
     };
+
+    if plans.len() == 1
+        && !use_audio_mixer
+        && is_lossless_copy_eligible(
+            &plans[0], preset, src_w, src_h, target_w, target_h, container,
+        )
+    {
+        let end_us = Some((plans[0].source_end.max(0.0) * 1_000_000.0).round() as i64);
+        if try_lossless_remux_prism(
+            &plans[0].file_path,
+            output_path,
+            RemuxContainer::from(container),
+            None,
+            end_us,
+            container == ExportContainer::Mp4,
+            cancel,
+        )
+        .is_ok()
+        {
+            log::info!(
+                "prisM. Engine: lossless stream-copy remux completed -> {}",
+                output_path
+            );
+            let _ = tx.send(ExportMessage::Progress(100.0));
+            return Ok(true);
+        }
+    }
 
     let video_tb = TimeBase::new(fps_den, fps_num).map_err(|e| e.to_string())?;
     let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
