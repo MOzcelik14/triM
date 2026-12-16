@@ -252,13 +252,25 @@ fn extract_and_cache_waveform(
         return None;
     }
 
+    if let Ok(Some(peaks)) =
+        crate::prism_backend::extract_waveform_peaks_prism(path, points_per_second)
+    {
+        if !peaks.is_empty() {
+            let _ = fs::create_dir_all(cache_dir);
+            let mut out_bytes = Vec::with_capacity(peaks.len() * 8);
+            for &[min, max] in &peaks {
+                out_bytes.extend_from_slice(&min.to_le_bytes());
+                out_bytes.extend_from_slice(&max.to_le_bytes());
+            }
+            let _ = fs::write(cache_path, out_bytes);
+            return Some(peaks);
+        }
+    }
+
     let sample_rate = points_per_second * 40;
     let detected_pcm = crate::analyzer::detect_forced_pcm_input_codec(path);
 
-    let mut raw_pcm = match crate::prism_backend::extract_audio_pcm_prism(path, sample_rate) {
-        Ok(Some(pcm)) if pcm.len() >= 80 => pcm,
-        _ => Vec::new(),
-    };
+    let mut raw_pcm = Vec::new();
 
     if raw_pcm.len() < 80 {
         raw_pcm = if let Some(info) = detected_pcm {

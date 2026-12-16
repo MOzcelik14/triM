@@ -12,7 +12,10 @@ use image::{RgbImage, RgbaImage};
 use media_audio::{convert_audio_frame, ChannelLayout, SampleFormat, SampleLayout};
 use media_codecs::DecodedFrame;
 use media_core::{MediaError, MediaType, TimeBase, Timestamp};
-use media_engine::{CancellationToken, ExportConfig, ExportSession, MediaSession};
+use media_engine::{
+    CancellationToken, ExportConfig, ExportSession, MediaSession, ThumbnailConfig,
+    ThumbnailSeekMode, WaveformConfig,
+};
 use media_video::{
     scale_video_frame_pooled, yuv420p_to_rgba8_pooled, FramePool, PixelFormat, ScaleAlgorithm,
     VideoFramePool,
@@ -892,100 +895,90 @@ pub fn decode_filmstrip_prism(
     } else {
         0.8
     };
-    let pool = shared_pool();
-    let mut strip = RgbImage::new(strip_w, tile_h);
+    let dur_us = (dur * 1_000_000.0).round() as i64;
+    let mut cfg = ThumbnailConfig::uniform(dur_us, tile_count, tile_w, tile_h);
+    cfg.seek_mode = ThumbnailSeekMode::Adaptive;
 
-    for idx in 0..tile_count {
-        let ts_secs = (idx as f64 + 0.5) * dur / tile_count as f64;
-        let target_us = (ts_secs.max(0.0) * 1_000_000.0).round() as i64;
-        let target_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
-            .rescale_to(video_stream.time_base)
-            .unwrap_or_else(|| Timestamp::new(0, video_stream.time_base));
-
-        let decoded = match session.seek_frame_accurate(video_stream.id, target_ts, None) {
-            Ok(Some((_, DecodedFrame::Video(vf)))) => vf,
-            Ok(Some(_)) | Ok(None) => return Ok(None),
-            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
-                return Ok(None);
-            }
-            Err(err) => return Err(err.to_string()),
-        };
-
-        let src_w = decoded.width;
-        let src_h = decoded.height;
-        if src_w == 0 || src_h == 0 || src_w > MAX_VIDEO_DIM || src_h > MAX_VIDEO_DIM {
-            pool.release(decoded);
+    let tiles = match session.extract_thumbnail_strip(&cfg, None) {
+        Ok(tiles) if tiles.len() == tile_count => tiles,
+        Ok(_) => return Ok(None),
+        Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => {
             return Ok(None);
         }
-        let scale = (tile_w as f64 / src_w as f64).max(tile_h as f64 / src_h as f64);
-        let mut scale_w = (src_w as f64 * scale).ceil().max(tile_w as f64) as u32;
-        let mut scale_h = (src_h as f64 * scale).ceil().max(tile_h as f64) as u32;
-        // Keep YUV420p dimensions even when possible.
-        if decoded.format == PixelFormat::Yuv420p {
-            if !scale_w.is_multiple_of(2) {
-                scale_w += 1;
-            }
-            if !scale_h.is_multiple_of(2) {
-                scale_h += 1;
-            }
-        }
+        Err(err) => return Err(err.to_string()),
+    };
 
-        let rgba = if decoded.format == PixelFormat::Yuv420p {
-            let scaled = if scale_w != decoded.width || scale_h != decoded.height {
-                Some(
-                    scale_video_frame_pooled(
-                        &decoded,
-                        scale_w,
-                        scale_h,
-                        ScaleAlgorithm::Bilinear,
-                        pool,
-                    )
-                    .map_err(|e| e.to_string())?,
-                )
-            } else {
-                None
-            };
-            let src_yuv = scaled.as_ref().unwrap_or(&decoded);
-            let out = yuv420p_to_rgba8_pooled(src_yuv, pool).map_err(|e| e.to_string())?;
-            if let Some(s) = scaled {
-                pool.release(s);
-            }
-            out
-        } else if scale_w != decoded.width || scale_h != decoded.height {
-            scale_video_frame_pooled(&decoded, scale_w, scale_h, ScaleAlgorithm::Bilinear, pool)
-                .map_err(|e| e.to_string())?
-        } else {
-            decoded
+    let mut strip = RgbImage::new(strip_w, tile_h);
+    for (idx, tile) in tiles.into_iter().enumerate() {
+        let Some(plane) = tile.frame.buffer.plane(0) else {
+            return Ok(None);
         };
+        let stride = plane.stride();
+        let data = plane.data();
+        let x_offset = idx as u32 * tile_w;
 
-        if let Some(plane) = rgba.buffer.plane(0) {
-            let stride = plane.stride();
-            let data = plane.data();
-            let crop_x = (rgba.width.saturating_sub(tile_w)) / 2;
-            let crop_y = (rgba.height.saturating_sub(tile_h)) / 2;
-            let x_offset = idx as u32 * tile_w;
-
-            for y in 0..tile_h {
-                let sy = (crop_y + y) as usize;
-                let Some(row) = sy.checked_mul(stride).and_then(|off| data.get(off..)) else {
-                    continue;
-                };
-                for x in 0..tile_w {
-                    let sx = (crop_x + x) as usize * 4;
-                    if sx + 2 < row.len() {
-                        strip.put_pixel(
-                            x_offset + x,
-                            y,
-                            image::Rgb([row[sx], row[sx + 1], row[sx + 2]]),
-                        );
-                    }
+        for y in 0..tile_h {
+            let Some(row) = (y as usize)
+                .checked_mul(stride)
+                .and_then(|off| data.get(off..))
+            else {
+                continue;
+            };
+            for x in 0..tile_w {
+                let sx = x as usize * 4;
+                if sx + 2 < row.len() {
+                    strip.put_pixel(
+                        x_offset + x,
+                        y,
+                        image::Rgb([row[sx], row[sx + 1], row[sx + 2]]),
+                    );
                 }
             }
         }
-        pool.release(rgba);
     }
 
     Ok(Some(strip))
+}
+
+/// Streams audio waveform `[min, max]` peak pairs directly from `path` using **prisM. Engine**
+/// without buffering the full uncompressed PCM track in memory.
+///
+/// Returns `Ok(None)` when the container/codec is unsupported or has no audio stream so
+/// `WaveformGenerator` can fall back cleanly to FFmpeg.
+pub fn extract_waveform_peaks_prism(
+    path: impl AsRef<Path>,
+    points_per_second: u32,
+) -> Result<Option<Vec<[f32; 2]>>, String> {
+    let mut session = match MediaSession::open_path_builtin(path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(audio_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+
+    if !session.has_decoder(audio_stream.id) {
+        return Ok(None);
+    }
+
+    let cfg = WaveformConfig {
+        points_per_second: points_per_second.max(1),
+        ..Default::default()
+    };
+    match session.extract_waveform(cfg, None) {
+        Ok(wf) if wf.peaks.is_empty() => Ok(None),
+        Ok(wf) => Ok(Some(wf.peaks.into_iter().map(|p| [p.min, p.max]).collect())),
+        Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_)) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 /// Extracts mono `s16le` PCM bytes at `target_sample_rate` from `path` using **prisM. Engine**.
