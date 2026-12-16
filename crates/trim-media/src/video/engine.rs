@@ -416,13 +416,20 @@ impl VideoEngine {
         if let Some(res) = self.async_decoder.poll_result() {
             if res.id == self.async_decoder.latest_req_id {
                 self.is_decoding_seek = false;
-                if let Some(frame) = res.frame {
-                    let key = (res.path.clone(), (res.time * 1000.0).round() as u64);
-                    if let Ok(mut cache) = self.frame_cache.write() {
-                        cache.insert(key, frame.clone());
-                    }
-                    self.last_raw_source_frame = Some(frame);
+            }
+            if let Some(frame) = res.frame {
+                let key = (res.path.clone(), (res.time * 1000.0).round() as u64);
+                if let Ok(mut cache) = self.frame_cache.write() {
+                    cache.insert(key, frame.clone());
                 }
+                for (_, clip) in &visible_clips {
+                    if let Some(media) = project.get_media(&clip.media_id) {
+                        if self.effective_playback_path(media) == res.path {
+                            self.clip_last_frames.insert(clip.id.clone(), frame.clone());
+                        }
+                    }
+                }
+                self.last_raw_source_frame = Some(frame);
             }
         }
 

@@ -358,6 +358,23 @@ pub fn decode_frame_prism(
         return Ok(None);
     };
 
+    if let Some(vp) = entry
+        .session
+        .media_info()
+        .stream(entry.stream_id)
+        .and_then(|s| s.codec.video.as_ref())
+    {
+        let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
+        if pixels > 1920 * 1080
+            && crate::ffmpeg::probe_working_hwaccel()
+                .as_ffmpeg_flag()
+                .is_some()
+        {
+            return_session(video_seek_pool(), path_ref, entry);
+            return Ok(None);
+        }
+    }
+
     let target_us = (timestamp_secs.max(0.0) * 1_000_000.0).round() as i64;
     let target_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
         .rescale_to(entry.time_base)
@@ -1801,6 +1818,53 @@ mod tests {
         assert!(
             hits >= 1,
             "expected FrameBufferPool reuse across streamed frames"
+        );
+    }
+
+    #[test]
+    fn prism_backend_seek_returns_distinct_frames_across_timestamps() {
+        use media_core::{FrameInfo, TimeBase};
+        use media_engine::{ExportConfig, ExportSession};
+        use media_video::{PixelFormat, VideoFrame};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mp4_path = dir.path().join("distinct_seek.mp4");
+
+        let mut cfg = ExportConfig::new(32, 32, 10, 1);
+        cfg.video.qp = 20;
+        cfg.video.keyframe_interval = 5;
+        cfg.audio = None;
+        let mut session = ExportSession::create(&mp4_path, cfg).expect("create export");
+        let tb = TimeBase::new(1, 10).expect("tb");
+        for i in 0..10_i64 {
+            let mut info = FrameInfo::new(tb);
+            info.pts = Some(i);
+            info.duration = Some(1);
+            let mut vf = VideoFrame::allocate(32, 32, PixelFormat::Yuv420p, info).expect("vf");
+            let luma_val = if i < 5 { 24_u8 } else { 220_u8 };
+            if let Some(y_plane) = vf.buffer.planes_mut().get_mut(0) {
+                y_plane.data_mut().fill(luma_val);
+            }
+            for plane_idx in 1..=2 {
+                if let Some(uv_plane) = vf.buffer.planes_mut().get_mut(plane_idx) {
+                    uv_plane.data_mut().fill(128_u8);
+                }
+            }
+            session.push_video(&vf, None).expect("push");
+        }
+        session.finish(None).expect("finish");
+
+        let (_, _, rgba_early) = decode_frame_prism(&mp4_path, 0.0, Some((16, 16)))
+            .expect("decode 0.0")
+            .expect("frame 0.0");
+        let (_, _, rgba_late) = decode_frame_prism(&mp4_path, 0.7, Some((16, 16)))
+            .expect("decode 0.7")
+            .expect("frame 0.7");
+        assert!(
+            rgba_late[0].abs_diff(rgba_early[0]) > 100,
+            "expected distinct pixel luma across seek: early={}, late={}",
+            rgba_early[0],
+            rgba_late[0]
         );
     }
 }
