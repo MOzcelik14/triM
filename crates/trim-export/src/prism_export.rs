@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
-use media_audio::{convert_audio_frame, AudioFrame, ChannelLayout, SampleFormat, SampleLayout};
+use media_audio::{
+    convert_audio_frame, AudioFrame, ChannelLayout, EbuR128Meter, SampleFormat, SampleLayout,
+    SoftLimiter,
+};
 use media_codecs::DecodedFrame;
 use media_core::{CodecId, FrameInfo, MediaError, MediaType, TimeBase, Timestamp};
 use media_engine::{
@@ -811,28 +814,17 @@ fn compute_loudness_gain(project: &Project, tl_start: f64, tl_end: f64, norm: Lo
         return 1.0;
     };
     let mut mixer = trim_media::audio::AudioMixer::new();
-    let mut sum_sq = 0.0_f64;
-    let mut gated_count = 0u64;
+    let mut meter = EbuR128Meter::new(48_000, 2);
     let mut cursor_t = tl_start;
     while cursor_t < tl_end - 1e-4 {
         let win_end = (cursor_t + 1.0).min(tl_end);
         let mixed = mixer.mix_timeline_chunk(project, cursor_t, win_end);
-        for &[l, r] in mixed {
-            let energy = 0.5 * (f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r));
-            if energy > 1e-7 {
-                sum_sq += energy;
-                gated_count += 1;
-            }
-        }
+        meter.push_stereo_f32(mixed);
         cursor_t = win_end;
     }
-    if gated_count == 0 {
-        return 1.0;
-    }
-    let mean_sq = (sum_sq / gated_count as f64).max(1e-10);
-    let measured_lufs = (-0.691 + 10.0 * mean_sq.log10()) as f32;
-    let delta_db = (target_lufs - measured_lufs).clamp(-24.0, 24.0);
-    10.0_f32.powf(delta_db / 20.0)
+    meter
+        .finalize()
+        .linear_gain_for_target(f64::from(target_lufs), 24.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -854,6 +846,7 @@ where
     let mut cursor_t = tl_start;
     let mut pts_samples: i64 = 0;
     let apply_norm = (loudness_gain - 1.0).abs() > 1e-4;
+    let mut limiter = SoftLimiter::new(48_000, -0.1, 60.0);
     while cursor_t < tl_end - 1e-4 {
         if cancel.load(Ordering::SeqCst) {
             token.cancel();
@@ -882,8 +875,7 @@ where
                 for i in 0..n {
                     let [mut l, mut r] = mixed[offset + i];
                     if apply_norm {
-                        l = (l * loudness_gain).clamp(-0.98855, 0.98855);
-                        r = (r * loudness_gain).clamp(-0.98855, 0.98855);
+                        [l, r] = limiter.process_stereo(l * loudness_gain, r * loudness_gain);
                     }
                     planes[0][i * 4..i * 4 + 4].copy_from_slice(&l.to_le_bytes());
                     planes[1][i * 4..i * 4 + 4].copy_from_slice(&r.to_le_bytes());
