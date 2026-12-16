@@ -2240,7 +2240,7 @@ dependencies = [
 [[package]]
 name = "media-audio"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#693a48f1c7fb94dda447db8c51ce163e1c215c48"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#9c0e186e92ff2906e65fe551050142a7f3c747f3"
 dependencies = [
  "media-core",
 ]
@@ -2248,7 +2248,7 @@ dependencies = [
 [[package]]
 name = "media-codecs"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#693a48f1c7fb94dda447db8c51ce163e1c215c48"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#9c0e186e92ff2906e65fe551050142a7f3c747f3"
 dependencies = [
  "media-audio",
  "media-core",
@@ -2268,7 +2268,7 @@ dependencies = [
 [[package]]
 name = "media-container"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#693a48f1c7fb94dda447db8c51ce163e1c215c48"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#9c0e186e92ff2906e65fe551050142a7f3c747f3"
 dependencies = [
  "media-core",
  "media-io",
@@ -2277,12 +2277,12 @@ dependencies = [
 [[package]]
 name = "media-core"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#693a48f1c7fb94dda447db8c51ce163e1c215c48"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#9c0e186e92ff2906e65fe551050142a7f3c747f3"
 
 [[package]]
 name = "media-engine"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#693a48f1c7fb94dda447db8c51ce163e1c215c48"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#9c0e186e92ff2906e65fe551050142a7f3c747f3"
 dependencies = [
  "media-audio",
  "media-codecs",
@@ -2295,7 +2295,7 @@ dependencies = [
 [[package]]
 name = "media-io"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#693a48f1c7fb94dda447db8c51ce163e1c215c48"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#9c0e186e92ff2906e65fe551050142a7f3c747f3"
 dependencies = [
  "media-core",
 ]
@@ -2303,7 +2303,7 @@ dependencies = [
 [[package]]
 name = "media-video"
 version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#693a48f1c7fb94dda447db8c51ce163e1c215c48"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#9c0e186e92ff2906e65fe551050142a7f3c747f3"
 dependencies = [
  "media-core",
 ]
@@ -4075,7 +4075,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trim-app"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "eframe",
  "egui",
@@ -4089,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "trim-commands"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "log",
  "tempfile",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "trim-core"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "log",
  "proptest",
@@ -4113,7 +4113,7 @@ dependencies = [
 
 [[package]]
 name = "trim-export"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "image",
  "log",
@@ -4133,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "trim-media"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "image",
  "log",
@@ -4152,7 +4152,7 @@ dependencies = [
 
 [[package]]
 name = "trim-project"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "log",
  "serde",
@@ -4164,7 +4164,7 @@ dependencies = [
 
 [[package]]
 name = "trim-render"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "eframe",
  "egui",
@@ -4176,7 +4176,7 @@ dependencies = [
 
 [[package]]
 name = "trim-timeline"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "tempfile",
  "trim-commands",
@@ -4185,7 +4185,7 @@ dependencies = [
 
 [[package]]
 name = "trim-ui"
-version = "2026.11.3"
+version = "2026.12.1"
 dependencies = [
  "eframe",
  "egui",
