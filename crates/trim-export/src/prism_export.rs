@@ -700,7 +700,7 @@ pub fn try_export_mp4_prism(
                             &vf,
                             target_w,
                             target_h,
-                            ScaleAlgorithm::Bilinear,
+                            ScaleAlgorithm::Lanczos3,
                             pool,
                         )
                         .map_err(|e| e.to_string())?;
