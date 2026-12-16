@@ -529,6 +529,22 @@ fn stream_forward_prism_inner(
         return Ok(false);
     }
 
+    if let Some(vp) = video_stream.codec.video.as_ref() {
+        let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
+        if pixels > 1920 * 1080
+            && crate::ffmpeg::probe_working_hwaccel()
+                .as_ffmpeg_flag()
+                .is_some()
+        {
+            log::info!(
+                "prisM. Engine: deferring >1080p stream ({}x{}) to GPU hardware playback",
+                vp.width,
+                vp.height
+            );
+            return Ok(false);
+        }
+    }
+
     log::info!(
         "prisM. Engine: streaming forward playback for {path} from {source_start_time:.3}s ({target_w}x{target_h})"
     );
@@ -664,6 +680,22 @@ pub fn stream_reverse_prism(
 
     if !session.has_decoder(video_stream.id) {
         return Ok(false);
+    }
+
+    if let Some(vp) = video_stream.codec.video.as_ref() {
+        let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
+        if pixels > 1920 * 1080
+            && crate::ffmpeg::probe_working_hwaccel()
+                .as_ffmpeg_flag()
+                .is_some()
+        {
+            log::info!(
+                "prisM. Engine: deferring >1080p stream ({}x{}) to GPU hardware playback",
+                vp.width,
+                vp.height
+            );
+            return Ok(false);
+        }
     }
 
     log::info!(

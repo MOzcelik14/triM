@@ -210,9 +210,9 @@ impl PlaybackStreamer {
         if self.is_reversed != reverse {
             return true;
         }
-        // If still initializing, give it up to 2.5s grace period to seek a long GOP and deliver the first frame
+        // If still initializing, give it up to 5.0s grace period to seek a long GOP and deliver the first frame
         if self.frames_delivered == 0 {
-            return self.started_at.elapsed().as_secs_f64() >= 2.5;
+            return self.started_at.elapsed().as_secs_f64() >= 5.0;
         }
         // After frames are actively being delivered, restart only on significant drift (> 1.5s, e.g. user seek)
         (target_pts - self.last_pts).abs() > 1.5
