@@ -52,7 +52,7 @@ fn should_defer_high_res(codec_id: &CodecId, width: u32, height: u32) -> bool {
         return false;
     }
     #[cfg(all(feature = "vaapi", target_os = "linux"))]
-    if matches!(codec_id, CodecId::H264) {
+    if matches!(codec_id, CodecId::H264 | CodecId::H265) {
         return false;
     }
     let _ = codec_id;
