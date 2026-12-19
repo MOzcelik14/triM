@@ -9,6 +9,7 @@ use std::time::Instant;
 /// Active live voiceover recording session.
 pub struct VoiceoverRecorder {
     child: Option<ChildGuard>,
+    uses_sigint_stop: bool,
     output_path: PathBuf,
     start_time: Instant,
 }
@@ -22,6 +23,8 @@ impl VoiceoverRecorder {
         }
 
         let out_str = out.to_string_lossy().to_string();
+
+        let mut uses_sigint_stop = false;
 
         // Cross-platform audio device argument resolution
         let mut child = if cfg!(target_os = "windows") {
@@ -61,42 +64,47 @@ impl VoiceoverRecorder {
             ])
             .map_err(|e| format!("Ses kaydı başlatılamadı: {e}"))?
         } else {
-            // Linux: Try PulseAudio/PipeWire default first, then fallback to ALSA default
-            let pulse_res = Self::spawn_ffmpeg(&[
-                "-f",
-                "pulse",
-                "-i",
-                "default",
-                "-ac",
-                "2",
-                "-ar",
-                "44100",
-                "-c:a",
-                "pcm_s16le",
-                &out_str,
-            ]);
-            let mut try_alsa = false;
-            let chosen = match pulse_res {
-                Ok(mut c) => {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    if matches!(c.try_wait(), Ok(Some(_))) {
-                        try_alsa = true;
-                        None
-                    } else {
-                        Some(c)
+            // Linux: prefer native PipeWire (`pw-record`) -> ALSA (`arecord`) with zero FFmpeg.
+            let mut native_child: Option<ChildGuard> = None;
+            if let Ok(mut c) = Self::spawn_native(
+                "pw-record",
+                &[
+                    "--rate",
+                    "44100",
+                    "--channels",
+                    "2",
+                    "--format",
+                    "s16",
+                    &out_str,
+                ],
+            ) {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                if matches!(c.try_wait(), Ok(None)) {
+                    native_child = Some(c);
+                    uses_sigint_stop = true;
+                }
+            }
+            if native_child.is_none() {
+                if let Ok(mut c) = Self::spawn_native(
+                    "arecord",
+                    &[
+                        "-q", "-f", "S16_LE", "-r", "44100", "-c", "2", "-t", "wav", &out_str,
+                    ],
+                ) {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    if matches!(c.try_wait(), Ok(None)) {
+                        native_child = Some(c);
+                        uses_sigint_stop = true;
                     }
                 }
-                Err(_) => {
-                    try_alsa = true;
-                    None
-                }
-            };
-            if let Some(c) = chosen {
+            }
+            if let Some(c) = native_child {
                 c
-            } else if try_alsa {
-                Self::spawn_ffmpeg(&[
+            } else {
+                // Fallback: PulseAudio/PipeWire via FFmpeg, then ALSA via FFmpeg
+                let pulse_res = Self::spawn_ffmpeg(&[
                     "-f",
-                    "alsa",
+                    "pulse",
                     "-i",
                     "default",
                     "-ac",
@@ -106,10 +114,43 @@ impl VoiceoverRecorder {
                     "-c:a",
                     "pcm_s16le",
                     &out_str,
-                ])
-                .map_err(|e| format!("Ses kaydı başlatılamadı: {e}"))?
-            } else {
-                return Err("Ses kaydı başlatılamadı".to_string());
+                ]);
+                let mut try_alsa = false;
+                let chosen = match pulse_res {
+                    Ok(mut c) => {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        if matches!(c.try_wait(), Ok(Some(_))) {
+                            try_alsa = true;
+                            None
+                        } else {
+                            Some(c)
+                        }
+                    }
+                    Err(_) => {
+                        try_alsa = true;
+                        None
+                    }
+                };
+                if let Some(c) = chosen {
+                    c
+                } else if try_alsa {
+                    Self::spawn_ffmpeg(&[
+                        "-f",
+                        "alsa",
+                        "-i",
+                        "default",
+                        "-ac",
+                        "2",
+                        "-ar",
+                        "44100",
+                        "-c:a",
+                        "pcm_s16le",
+                        &out_str,
+                    ])
+                    .map_err(|e| format!("Ses kaydı başlatılamadı: {e}"))?
+                } else {
+                    return Err("Ses kaydı başlatılamadı".to_string());
+                }
             }
         };
 
@@ -120,9 +161,19 @@ impl VoiceoverRecorder {
         crate::ffmpeg::drain_stderr(child.take_stderr(), "trim-voiceover-stderr");
         Ok(Self {
             child: Some(child),
+            uses_sigint_stop,
             output_path: out,
             start_time: Instant::now(),
         })
+    }
+
+    fn spawn_native(bin: &str, args: &[&str]) -> Result<ChildGuard, std::io::Error> {
+        let mut cmd = crate::ffmpeg::create_command(bin);
+        cmd.args(args);
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::null());
+        cmd.stderr(Stdio::piped());
+        ChildGuard::spawn(&mut cmd)
     }
 
     fn spawn_ffmpeg(extra_args: &[&str]) -> Result<ChildGuard, std::io::Error> {
@@ -156,10 +207,18 @@ impl VoiceoverRecorder {
     pub fn stop(&mut self) -> Result<f64, String> {
         let elapsed = self.elapsed_seconds();
         if let Some(mut c) = self.child.take() {
-            // Send 'q' to FFmpeg stdin so it finalizes the WAV header properly
-            if let Some(mut stdin) = c.take_stdin() {
-                let _ = stdin.write_all(b"q\n");
-                let _ = stdin.flush();
+            if self.uses_sigint_stop {
+                if let Some(pid) = c.id() {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-INT", &pid.to_string()])
+                        .status();
+                }
+            } else {
+                // Send 'q' to FFmpeg stdin so it finalizes the WAV header properly
+                if let Some(mut stdin) = c.take_stdin() {
+                    let _ = stdin.write_all(b"q\n");
+                    let _ = stdin.flush();
+                }
             }
 
             // Give ffmpeg up to 1 second to cleanly exit
@@ -243,6 +302,7 @@ mod tests {
         // Just test that output path is retained and elapsed_seconds increments
         let recorder = VoiceoverRecorder {
             child: None,
+            uses_sigint_stop: false,
             output_path: target.clone(),
             start_time: Instant::now(),
         };
@@ -270,6 +330,7 @@ mod tests {
         let (guard, pid) = sleeper_guard();
         let recorder = VoiceoverRecorder {
             child: Some(guard),
+            uses_sigint_stop: false,
             output_path: std::env::temp_dir().join("trim_vo_drop_test.wav"),
             start_time: Instant::now(),
         };
@@ -284,6 +345,7 @@ mod tests {
         let (guard, pid) = sleeper_guard();
         let mut recorder = VoiceoverRecorder {
             child: Some(guard),
+            uses_sigint_stop: false,
             output_path: std::env::temp_dir().join("trim_vo_cancel_test.wav"),
             start_time: Instant::now(),
         };

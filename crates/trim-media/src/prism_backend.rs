@@ -30,6 +30,10 @@ const MAX_VIDEO_DIM: u32 = 16_384;
 const MAX_FILMSTRIP_STRIP_W: u32 = 32_768;
 const SEEK_POOL_CAPACITY: usize = 4;
 
+fn force_prism_native() -> bool {
+    std::env::var_os("TRIM_FORCE_PRISM").is_some_and(|v| v != "0" && !v.is_empty())
+}
+
 fn shared_pool() -> &'static VideoFramePool {
     static POOL: OnceLock<VideoFramePool> = OnceLock::new();
     POOL.get_or_init(|| VideoFramePool::new(8, 128 * 1024 * 1024))
@@ -368,7 +372,8 @@ pub fn decode_frame_prism(
         .and_then(|s| s.codec.video.as_ref())
     {
         let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
-        if pixels > 1920 * 1080
+        if !force_prism_native()
+            && pixels > 1920 * 1080
             && crate::ffmpeg::probe_working_hwaccel()
                 .as_ffmpeg_flag()
                 .is_some()
@@ -551,7 +556,8 @@ fn stream_forward_prism_inner(
 
     if let Some(vp) = video_stream.codec.video.as_ref() {
         let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
-        if pixels > 1920 * 1080
+        if !force_prism_native()
+            && pixels > 1920 * 1080
             && crate::ffmpeg::probe_working_hwaccel()
                 .as_ffmpeg_flag()
                 .is_some()
@@ -704,7 +710,8 @@ pub fn stream_reverse_prism(
 
     if let Some(vp) = video_stream.codec.video.as_ref() {
         let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
-        if pixels > 1920 * 1080
+        if !force_prism_native()
+            && pixels > 1920 * 1080
             && crate::ffmpeg::probe_working_hwaccel()
                 .as_ffmpeg_flag()
                 .is_some()
