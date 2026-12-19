@@ -11,7 +11,7 @@ use image::{RgbImage, RgbaImage};
 
 use media_audio::{convert_audio_frame, ChannelLayout, SampleFormat, SampleLayout};
 use media_codecs::DecodedFrame;
-use media_core::{MediaError, MediaType, TimeBase, Timestamp};
+use media_core::{CodecId, MediaError, MediaType, TimeBase, Timestamp};
 use media_engine::{
     CancellationToken, ExportConfig, ExportSession, MediaSession, ThumbnailConfig,
     ThumbnailSeekMode, WaveformConfig,
@@ -32,6 +32,35 @@ const SEEK_POOL_CAPACITY: usize = 4;
 
 fn force_prism_native() -> bool {
     std::env::var_os("TRIM_FORCE_PRISM").is_some_and(|v| v != "0" && !v.is_empty())
+}
+
+fn open_video_session(
+    path: impl AsRef<Path>,
+) -> media_core::Result<MediaSession<Box<dyn media_container::Demuxer>>> {
+    #[cfg(all(feature = "vaapi", target_os = "linux"))]
+    {
+        MediaSession::open_path_prefer_hw(path)
+    }
+    #[cfg(not(all(feature = "vaapi", target_os = "linux")))]
+    {
+        MediaSession::open_path_builtin(path)
+    }
+}
+
+fn should_defer_high_res(codec_id: &CodecId, width: u32, height: u32) -> bool {
+    if force_prism_native() {
+        return false;
+    }
+    #[cfg(all(feature = "vaapi", target_os = "linux"))]
+    if matches!(codec_id, CodecId::H264) {
+        return false;
+    }
+    let _ = codec_id;
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    pixels > 1920 * 1080
+        && crate::ffmpeg::probe_working_hwaccel()
+            .as_ffmpeg_flag()
+            .is_some()
 }
 
 fn shared_pool() -> &'static VideoFramePool {
@@ -365,21 +394,12 @@ pub fn decode_frame_prism(
         return Ok(None);
     };
 
-    if let Some(vp) = entry
-        .session
-        .media_info()
-        .stream(entry.stream_id)
-        .and_then(|s| s.codec.video.as_ref())
-    {
-        let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
-        if !force_prism_native()
-            && pixels > 1920 * 1080
-            && crate::ffmpeg::probe_working_hwaccel()
-                .as_ffmpeg_flag()
-                .is_some()
-        {
-            return_session(video_seek_pool(), path_ref, entry);
-            return Ok(None);
+    if let Some(stream) = entry.session.media_info().stream(entry.stream_id) {
+        if let Some(vp) = stream.codec.video.as_ref() {
+            if should_defer_high_res(&stream.codec.codec_id, vp.width, vp.height) {
+                return_session(video_seek_pool(), path_ref, entry);
+                return Ok(None);
+            }
         }
     }
 
@@ -534,7 +554,7 @@ fn stream_forward_prism_inner(
     sink: PrismStreamSink<'_>,
     frame_pool: &FrameBufferPool,
 ) -> Result<bool, String> {
-    let mut session = match MediaSession::open_path_builtin(path) {
+    let mut session = match open_video_session(path) {
         Ok(s) => s,
         Err(err) if err.is_unsupported() => return Ok(false),
         Err(err) => return Err(err.to_string()),
@@ -555,13 +575,7 @@ fn stream_forward_prism_inner(
     }
 
     if let Some(vp) = video_stream.codec.video.as_ref() {
-        let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
-        if !force_prism_native()
-            && pixels > 1920 * 1080
-            && crate::ffmpeg::probe_working_hwaccel()
-                .as_ffmpeg_flag()
-                .is_some()
-        {
+        if should_defer_high_res(&video_stream.codec.codec_id, vp.width, vp.height) {
             log::info!(
                 "prisM. Engine: deferring >1080p stream ({}x{}) to GPU hardware playback",
                 vp.width,
@@ -688,7 +702,7 @@ pub fn stream_reverse_prism(
     stop_flag: &AtomicBool,
     tx: &SyncSender<(f64, Arc<RgbaImage>)>,
 ) -> Result<bool, String> {
-    let mut session = match MediaSession::open_path_builtin(path) {
+    let mut session = match open_video_session(path) {
         Ok(s) => s,
         Err(err) if err.is_unsupported() => return Ok(false),
         Err(err) => return Err(err.to_string()),
@@ -709,13 +723,7 @@ pub fn stream_reverse_prism(
     }
 
     if let Some(vp) = video_stream.codec.video.as_ref() {
-        let pixels = u64::from(vp.width).saturating_mul(u64::from(vp.height));
-        if !force_prism_native()
-            && pixels > 1920 * 1080
-            && crate::ffmpeg::probe_working_hwaccel()
-                .as_ffmpeg_flag()
-                .is_some()
-        {
+        if should_defer_high_res(&video_stream.codec.codec_id, vp.width, vp.height) {
             log::info!(
                 "prisM. Engine: deferring >1080p stream ({}x{}) to GPU hardware playback",
                 vp.width,

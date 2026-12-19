@@ -23,6 +23,7 @@ use media_engine::{
 };
 use media_video::{
     scale_video_frame_pooled, FramePool, PixelFormat, ScaleAlgorithm, VideoFramePool,
+    VideoStabilizer,
 };
 use trim_core::clip::Clip;
 use trim_core::project::Project;
@@ -44,6 +45,7 @@ fn is_plain_clip(clip: &Clip) -> bool {
         && clip.custom_lut_path.is_none()
         && clip.text_overlay.is_none()
         && clip.keyframes.is_empty()
+        && clip.stabilization_strength <= 0.001
 }
 
 fn compute_fade_factor(rel_secs: f64, clip_dur: f64, fade_in: f64, fade_out: f64) -> f64 {
@@ -402,10 +404,6 @@ pub fn try_export_mp4_prism(
 
     let mut needs_compositing = false;
     for (idx, clip) in active_clips.iter().enumerate() {
-        if clip.stabilization_strength > 0.001 {
-            // Deshake stabilization currently requires FFmpeg filtergraph.
-            return Ok(false);
-        }
         if !is_plain_clip(clip) {
             needs_compositing = true;
         }
@@ -1065,6 +1063,23 @@ fn export_composite_mp4_prism(
     let mut video_engine = trim_media::video::VideoEngine::new();
     let total_frames = ((total_dur * f64::from(fps_num) / f64::from(fps_den)).ceil() as i64).max(1);
 
+    // Optional per-clip online video stabilizer (pure-Rust deshake) when any clip requests it.
+    let mut stabilizers: std::collections::HashMap<String, VideoStabilizer> =
+        std::collections::HashMap::new();
+    let mut stab_scratch: Vec<u8> = Vec::new();
+    for track in &project.timeline.tracks {
+        if track.track_type == TrackType::Video && track.visible && !track.muted {
+            for clip in &track.clips {
+                if clip.stabilization_strength > 0.001 {
+                    stabilizers.insert(
+                        clip.id.clone(),
+                        VideoStabilizer::new(clip.stabilization_strength),
+                    );
+                }
+            }
+        }
+    }
+
     for f_idx in 0..total_frames {
         if cancel.load(Ordering::SeqCst) {
             token.cancel();
@@ -1073,7 +1088,7 @@ fn export_composite_mp4_prism(
             return Err("Dışa aktarma iptal edildi.".to_string());
         }
         let t = tl_start + (f_idx as f64) * f64::from(fps_den) / f64::from(fps_num);
-        let rgba = match video_engine.render_timeline_frame(project, t, false) {
+        let mut rgba = match video_engine.render_timeline_frame(project, t, false) {
             Some(frame) => {
                 if frame.width() == target_w && frame.height() == target_h {
                     (*frame).clone()
@@ -1088,6 +1103,30 @@ fn export_composite_mp4_prism(
             }
             None => image::RgbaImage::from_pixel(target_w, target_h, image::Rgba([0, 0, 0, 255])),
         };
+        if !stabilizers.is_empty() {
+            let active_stab_clip = project
+                .timeline
+                .tracks
+                .iter()
+                .rev()
+                .filter(|tr| tr.track_type == TrackType::Video && tr.visible && !tr.muted)
+                .flat_map(|tr| tr.clips.iter())
+                .find(|c| {
+                    c.stabilization_strength > 0.001 && t >= c.timeline_in && t <= c.timeline_out
+                })
+                .map(|c| c.id.as_str());
+            if let Some(clip_id) = active_stab_clip {
+                if let Some(stab) = stabilizers.get_mut(clip_id) {
+                    let src_bytes = rgba.as_raw();
+                    if stab_scratch.len() != src_bytes.len() {
+                        stab_scratch.resize(src_bytes.len(), 0);
+                    }
+                    stab.stabilize_rgba8_slice(src_bytes, target_w, target_h, &mut stab_scratch)
+                        .map_err(|e| e.to_string())?;
+                    rgba.as_mut().copy_from_slice(&stab_scratch);
+                }
+            }
+        }
         let mut info = FrameInfo::new(video_tb);
         info.pts = Some(f_idx);
         info.duration = Some(1);

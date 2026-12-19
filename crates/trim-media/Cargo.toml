@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+default = []
+vaapi = ["media-engine/vaapi"]
+
 [dependencies]
 trim-core = { path = "../trim-core" }
 serde = { workspace = true }
