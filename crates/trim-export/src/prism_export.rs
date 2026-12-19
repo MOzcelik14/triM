@@ -18,7 +18,8 @@ use media_codecs::DecodedFrame;
 use media_core::{CodecId, FrameInfo, MediaError, MediaType, TimeBase, Timestamp};
 use media_engine::{
     remux_path_with_options, CancellationToken, ExportConfig, ExportContainer, ExportSession,
-    MediaSession, OggOpusExportSession, RemuxContainer, RemuxOptions, RemuxStats, WavExportSession,
+    FlacExportSession, MediaSession, OggOpusExportSession, RemuxContainer, RemuxOptions,
+    RemuxStats, WavExportSession,
 };
 use media_video::{
     scale_video_frame_pooled, FramePool, PixelFormat, ScaleAlgorithm, VideoFramePool,
@@ -325,10 +326,37 @@ pub fn try_export_mp4_prism(
 ) -> Result<bool, String> {
     let lower_path = output_path.to_ascii_lowercase();
     if lower_path.ends_with(".wav") {
-        return export_audio_only_prism(project, preset, output_path, range, cancel, tx, false);
+        return export_audio_only_prism(
+            project,
+            preset,
+            output_path,
+            range,
+            cancel,
+            tx,
+            AudioOnlyFormat::Wav,
+        );
     }
     if lower_path.ends_with(".opus") || lower_path.ends_with(".ogg") {
-        return export_audio_only_prism(project, preset, output_path, range, cancel, tx, true);
+        return export_audio_only_prism(
+            project,
+            preset,
+            output_path,
+            range,
+            cancel,
+            tx,
+            AudioOnlyFormat::OggOpus,
+        );
+    }
+    if lower_path.ends_with(".flac") {
+        return export_audio_only_prism(
+            project,
+            preset,
+            output_path,
+            range,
+            cancel,
+            tx,
+            AudioOnlyFormat::Flac,
+        );
     }
     let container = if lower_path.ends_with(".mp4") {
         ExportContainer::Mp4
@@ -1099,6 +1127,13 @@ fn export_composite_mp4_prism(
     Ok(true)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AudioOnlyFormat {
+    Wav,
+    OggOpus,
+    Flac,
+}
+
 fn export_audio_only_prism(
     project: &Project,
     preset: &ExportPreset,
@@ -1106,7 +1141,7 @@ fn export_audio_only_prism(
     range: Option<(f64, f64)>,
     cancel: &AtomicBool,
     tx: &Sender<ExportMessage>,
-    ogg_opus: bool,
+    format: AudioOnlyFormat,
 ) -> Result<bool, String> {
     let (tl_start, tl_end) = if let Some((s, e)) = range {
         (s.max(0.0), e.max(s + 1e-3))
@@ -1134,37 +1169,58 @@ fn export_audio_only_prism(
     let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
     let token = CancellationToken::new();
     let loudness_gain = compute_loudness_gain(project, tl_start, tl_end, preset.loudness_norm);
-    if ogg_opus {
-        let mut opus =
-            OggOpusExportSession::create(out_path, 2, 128_000).map_err(|e| e.to_string())?;
-        push_audio_mixer_to_sink(
-            project,
-            tl_start,
-            tl_end,
-            audio_tb,
-            loudness_gain,
-            cancel,
-            &token,
-            out_path,
-            |af, tok| opus.push_audio(af, tok).map_err(|e| e.to_string()),
-        )?;
-        opus.finish(Some(&token)).map_err(|e| e.to_string())?;
-        log::info!("prisM. Engine: exported Ogg/Opus {}", output_path);
-    } else {
-        let mut wav = WavExportSession::create(out_path, 48_000, 2).map_err(|e| e.to_string())?;
-        push_audio_mixer_to_sink(
-            project,
-            tl_start,
-            tl_end,
-            audio_tb,
-            loudness_gain,
-            cancel,
-            &token,
-            out_path,
-            |af, tok| wav.push_audio(af, tok).map_err(|e| e.to_string()),
-        )?;
-        wav.finish(Some(&token)).map_err(|e| e.to_string())?;
-        log::info!("prisM. Engine: exported WAV {}", output_path);
+    match format {
+        AudioOnlyFormat::OggOpus => {
+            let mut opus =
+                OggOpusExportSession::create(out_path, 2, 128_000).map_err(|e| e.to_string())?;
+            push_audio_mixer_to_sink(
+                project,
+                tl_start,
+                tl_end,
+                audio_tb,
+                loudness_gain,
+                cancel,
+                &token,
+                out_path,
+                |af, tok| opus.push_audio(af, tok).map_err(|e| e.to_string()),
+            )?;
+            opus.finish(Some(&token)).map_err(|e| e.to_string())?;
+            log::info!("prisM. Engine: exported Ogg/Opus {}", output_path);
+        }
+        AudioOnlyFormat::Flac => {
+            let mut flac =
+                FlacExportSession::create(out_path, 48_000, 2).map_err(|e| e.to_string())?;
+            push_audio_mixer_to_sink(
+                project,
+                tl_start,
+                tl_end,
+                audio_tb,
+                loudness_gain,
+                cancel,
+                &token,
+                out_path,
+                |af, tok| flac.push_audio(af, tok).map_err(|e| e.to_string()),
+            )?;
+            flac.finish(Some(&token)).map_err(|e| e.to_string())?;
+            log::info!("prisM. Engine: exported FLAC {}", output_path);
+        }
+        AudioOnlyFormat::Wav => {
+            let mut wav =
+                WavExportSession::create(out_path, 48_000, 2).map_err(|e| e.to_string())?;
+            push_audio_mixer_to_sink(
+                project,
+                tl_start,
+                tl_end,
+                audio_tb,
+                loudness_gain,
+                cancel,
+                &token,
+                out_path,
+                |af, tok| wav.push_audio(af, tok).map_err(|e| e.to_string()),
+            )?;
+            wav.finish(Some(&token)).map_err(|e| e.to_string())?;
+            log::info!("prisM. Engine: exported WAV {}", output_path);
+        }
     }
     let _ = tx.send(ExportMessage::Progress(100.0));
     Ok(true)
