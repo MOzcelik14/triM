@@ -56,6 +56,14 @@ pub fn find_whisper_executable() -> Option<PathBuf> {
 
 /// Extracts a clean 16kHz mono WAV file optimized for Whisper speech-to-text inference.
 pub fn extract_audio_for_whisper(media_path: &Path, output_wav: &Path) -> Result<(), String> {
+    if let Ok(true) = crate::prism_backend::extract_wav_for_whisper_prism(media_path, output_wav) {
+        log::info!(
+            "prisM. Engine: extracted 16kHz mono WAV for Whisper -> {}",
+            output_wav.display()
+        );
+        return Ok(());
+    }
+
     let mut cmd = crate::ffmpeg::ffmpeg_cmd();
     cmd.args([
         "-y",

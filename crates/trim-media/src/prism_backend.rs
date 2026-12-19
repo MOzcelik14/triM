@@ -1050,6 +1050,70 @@ pub fn extract_audio_pcm_prism(
     }
 }
 
+/// Extracts a 16 kHz mono `s16le` WAV file for local Whisper transcription using **prisM. Engine**.
+///
+/// Returns `Ok(false)` when the container/codec is unsupported or has no audio stream so
+/// `transcribe.rs` can fall back cleanly to FFmpeg.
+pub fn extract_wav_for_whisper_prism(
+    media_path: impl AsRef<Path>,
+    output_wav: impl AsRef<Path>,
+) -> Result<bool, String> {
+    let mut session = match MediaSession::open_path_builtin(media_path) {
+        Ok(s) => s,
+        Err(err) if err.is_unsupported() => return Ok(false),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let Some(audio_stream) = session
+        .media_info()
+        .streams
+        .iter()
+        .find(|s| s.media_type == MediaType::Audio)
+        .cloned()
+    else {
+        return Ok(false);
+    };
+
+    if !session.has_decoder(audio_stream.id) {
+        return Ok(false);
+    }
+
+    let mut wav =
+        media_engine::WavExportSession::create(output_wav, 16_000, 1).map_err(|e| e.to_string())?;
+    let mut wrote_any = false;
+    loop {
+        match session.next_frame_for_stream(audio_stream.id) {
+            Ok(DecodedFrame::Audio(af)) => {
+                let converted = convert_audio_frame(
+                    &af,
+                    16_000,
+                    ChannelLayout::Mono,
+                    SampleFormat::I16,
+                    SampleLayout::Interleaved,
+                )
+                .map_err(|e| e.to_string())?;
+                wav.push_audio(&converted, None)
+                    .map_err(|e| e.to_string())?;
+                wrote_any = true;
+            }
+            Ok(DecodedFrame::Video(_)) => {}
+            Err(MediaError::EndOfStream) => break,
+            Err(MediaError::UnsupportedCodec(_) | MediaError::UnsupportedFormat(_))
+                if !wrote_any =>
+            {
+                return Ok(false);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+
+    if !wrote_any {
+        return Ok(false);
+    }
+    wav.finish(None).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Decodes stereo `s16le` (`[i16; 2]`) PCM samples at `target_sample_rate` from `path`
 /// using **prisM. Engine**, optionally windowed to `[start_secs, start_secs + duration_secs]`.
 ///
