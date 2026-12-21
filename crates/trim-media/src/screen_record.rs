@@ -67,34 +67,37 @@ impl ScreenRecorder {
 
         let out_str = out.to_string_lossy().to_string();
 
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut stop_mode = StopMode::StdinQ;
         let mut cmd = if cfg!(target_os = "linux") {
-            let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
-                || std::env::var("XDG_SESSION_TYPE")
-                    .is_ok_and(|v| v.eq_ignore_ascii_case("wayland"));
             #[cfg(target_os = "linux")]
-            let native_cmd = if is_wayland && source != CaptureSource::WebcamOnly {
-                if command_exists("wl-screenrec") {
-                    let mut c = Command::new("wl-screenrec");
-                    c.args(["-f", &out_str]);
-                    if source == CaptureSource::ScreenAndMic {
-                        c.arg("--audio");
+            let native_cmd = {
+                let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+                    || std::env::var("XDG_SESSION_TYPE")
+                        .is_ok_and(|v| v.eq_ignore_ascii_case("wayland"));
+                if is_wayland && source != CaptureSource::WebcamOnly {
+                    if command_exists("wl-screenrec") {
+                        let mut c = Command::new("wl-screenrec");
+                        c.args(["-f", &out_str]);
+                        if source == CaptureSource::ScreenAndMic {
+                            c.arg("--audio");
+                        }
+                        stop_mode = StopMode::SigInt;
+                        Some(c)
+                    } else if command_exists("wf-recorder") {
+                        let mut c = Command::new("wf-recorder");
+                        c.args(["-f", &out_str]);
+                        if source == CaptureSource::ScreenAndMic {
+                            c.arg("-a");
+                        }
+                        stop_mode = StopMode::SigInt;
+                        Some(c)
+                    } else {
+                        None
                     }
-                    stop_mode = StopMode::SigInt;
-                    Some(c)
-                } else if command_exists("wf-recorder") {
-                    let mut c = Command::new("wf-recorder");
-                    c.args(["-f", &out_str]);
-                    if source == CaptureSource::ScreenAndMic {
-                        c.arg("-a");
-                    }
-                    stop_mode = StopMode::SigInt;
-                    Some(c)
                 } else {
                     None
                 }
-            } else {
-                None
             };
             #[cfg(not(target_os = "linux"))]
             let native_cmd: Option<Command> = None;
