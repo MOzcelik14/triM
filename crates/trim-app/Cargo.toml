@@ -9,6 +9,10 @@ license.workspace = true
 name = "trim"
 path = "src/main.rs"
 
+[features]
+default = []
+vaapi = ["trim-ui/vaapi"]
+
 [dependencies]
 trim-core = { path = "../trim-core" }
 trim-ui = { path = "../trim-ui" }
