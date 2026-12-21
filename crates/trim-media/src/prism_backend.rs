@@ -1151,7 +1151,10 @@ pub fn extract_audio_stereo_pcm_prism(
 
     let start_s = start_secs.unwrap_or(0.0).max(0.0);
     if reused || start_s > 0.05 {
-        let target_us = (start_s * 1_000_000.0).round() as i64;
+        // Seek slightly before `start_s` so MDCT-based codecs (AAC/Vorbis/Opus) warm up
+        // overlap-add state before we start collecting samples at `start_s`.
+        let warmup_s = (start_s - 0.1).max(0.0);
+        let target_us = (warmup_s * 1_000_000.0).round() as i64;
         let seek_ts = Timestamp::new(target_us, TimeBase::MICROSECONDS)
             .rescale_to(entry.time_base)
             .unwrap_or_else(|| Timestamp::new(0, entry.time_base));
@@ -1188,9 +1191,6 @@ pub fn extract_audio_stereo_pcm_prism(
                             .map(|t| t.value as f64 / 1_000_000.0)
                     })
                     .unwrap_or(0.0);
-                if start_s > 0.0 && pts_secs + 0.05 < start_s {
-                    continue;
-                }
                 if let Some(es) = end_s {
                     if pts_secs > es + 0.05 {
                         break;
@@ -1207,10 +1207,21 @@ pub fn extract_audio_stereo_pcm_prism(
                 .map_err(|e| e.to_string())?;
                 if let Some(plane) = converted.buffer.plane(0) {
                     let (chunks, _) = plane.as_chunks::<4>();
+                    let sr_f = f64::from(target_sample_rate.max(1));
+                    let frame_dur = chunks.len() as f64 / sr_f;
+                    if start_s > 0.0 && pts_secs + frame_dur <= start_s {
+                        continue;
+                    }
+                    let skip = if start_s > 0.0 && pts_secs < start_s {
+                        ((start_s - pts_secs) * sr_f).round() as usize
+                    } else {
+                        0
+                    };
+                    let slice = &chunks[skip.min(chunks.len())..];
                     let remaining = max_samples - samples.len();
-                    let take = chunks.len().min(remaining);
+                    let take = slice.len().min(remaining);
                     samples.reserve(take);
-                    for c in &chunks[..take] {
+                    for c in &slice[..take] {
                         samples.push([
                             i16::from_le_bytes([c[0], c[1]]),
                             i16::from_le_bytes([c[2], c[3]]),
