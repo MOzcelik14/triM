@@ -16,8 +16,9 @@ Keep changes scoped to the appropriate crate:
 - `trim-commands`: Reversible editing commands and `UndoStack`. All user-facing timeline mutations should be undoable.
 - `trim-timeline`: Playhead navigation, edit-point queries, and ripple/split helpers.
 - `trim-project`: `.trim` project serialization, bundling, autosave, and recovery.
-- `trim-media`: FFmpeg/FFprobe process management, video/audio decoding, DSP effects, waveforms, proxy generation, and voiceover capture.
-- `trim-export`: FFmpeg filtergraph builder, `ExportRunner`, `RenderQueue`, and EDL/FCPXML interchange.
+- `trim-media`: **prisM-Engine** native probing/decoding/stabilization (`prism_backend.rs`), FFmpeg/FFprobe fallback management, `VideoEngine`, `AudioMixer` & DSP effects, waveforms, proxy generation, and voiceover capture.
+- `trim-render`: OpenGL 3.3 / GLES 3.0 `GpuCompositor` (`SRGB8_ALPHA8` FBO, GPU YUV420p → RGBA8 shader, 3D LUTs, PBO readback).
+- `trim-export`: **prisM-Engine** native MP4/MKV/WebM/WAV/Ogg-Opus export (`prism_export.rs`), FFmpeg filtergraph builder, `ExportRunner`, `RenderQueue`, and EDL/FCPXML/OTIO interchange.
 - `trim-ui`: `egui`/`eframe` interface, `GpuCompositor`, dialogs, shortcuts, and localization (`i18n.rs`).
 - `trim-app`: Binary entry point and CLI flags.
 

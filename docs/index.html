@@ -288,9 +288,9 @@ install -m 0755 target/release/trim ~/.local/bin/trim</div>
               <tr><td><code>trim-commands</code></td><td data-i18n="arch_commands">Geri alınabilir (Undo/Redo) komut nesneleri ve komut yığını</td></tr>
               <tr><td><code>trim-timeline</code></td><td data-i18n="arch_timeline">Zaman çizgisi kurgu algoritmaları, kesim noktası tespiti</td></tr>
               <tr><td><code>trim-project</code></td><td data-i18n="arch_project">Atomik dosya kaydetme (.trim / .trim.bak), otomatik snapshot ve kurtarma</td></tr>
-              <tr><td><code>trim-media</code></td><td data-i18n="arch_media">prisM-Engine yerel adaptörü, HotDecoderPool, 10 sn pencereli PCM ses mikseri ve FFmpeg fallback</td></tr>
-              <tr><td><code>trim-render</code></td><td data-i18n="arch_render">OpenGL 3.3 / GLES 3.0 GPU kompozitörü, 3D LUT pişirme ve çift tamponlu PBO readback</td></tr>
-              <tr><td><code>trim-export</code></td><td data-i18n="arch_export">prisM-Engine yerel MP4 export, FFmpeg filtergraph, kalıcı RenderQueue, EDL/FCPXML/OTIO</td></tr>
+              <tr><td><code>trim-media</code></td><td data-i18n="arch_media">prisM-Engine v2026.12.0 yerel adaptörü (VA-API opsiyonu, VideoStabilizer, oturum havuzu), 10 sn pencereli PCM ses mikseri ve FFmpeg fallback</td></tr>
+              <tr><td><code>trim-render</code></td><td data-i18n="arch_render">OpenGL 3.3 / GLES 3.0 GPU kompozitörü (SRGB8_ALPHA8 FBO, GPU YUV420p shader, 3D LUT pişirme, PBO readback)</td></tr>
+              <tr><td><code>trim-export</code></td><td data-i18n="arch_export">prisM-Engine yerel MP4/MKV/WebM/WAV/Ogg-Opus export, FFmpeg filtergraph, kalıcı RenderQueue, EDL/FCPXML/OTIO</td></tr>
               <tr><td><code>trim-ui</code></td><td data-i18n="arch_ui">Modüler TrimApp, Kurgu/Renk/Ses düzenleri, Çoklu-Keyframe Grafiği ve Snapshot Tarayıcısı</td></tr>
               <tr><td><code>trim-app</code></td><td data-i18n="arch_app">Masaüstü çalıştırılabilir ikili giriş noktası</td></tr>
             </tbody>
@@ -309,7 +309,7 @@ install -m 0755 target/release/trim ~/.local/bin/trim</div>
 
         <ol class="limitations-list">
           <li><strong data-i18n="limits_1_title">Önizleme Çözünürlüğü:</strong> <span data-i18n="limits_1_desc">Zaman çizgisi önizlemesi 640x360 çözünürlükte OpenGL 3.3 / GLES 3.0 GPU kompozitöründe (trim-render) işlenir; donanım OpenGL yoksa CPU'ya geri düşer. 4K medyalar için Auto (≥1440p) Akıllı Proxy önerilir.</span></li>
-          <li><strong data-i18n="limits_2_title">Hibrit Medya Hattı (prisM-Engine + FFmpeg):</strong> <span data-i18n="limits_2_desc">Desteklenen MP4/MOV/MKV akışları prisM-Engine ile süreç açmadan yerel olarak analiz edilir, aranır ve dışa aktarılır; karmaşık filtreler ve ek formatlar için izole FFmpeg alt süreci fallback olarak devreye girer.</span></li>
+          <li><strong data-i18n="limits_2_title">Hibrit Medya Hattı (prisM-Engine + FFmpeg):</strong> <span data-i18n="limits_2_desc">Desteklenen MP4/MOV/MKV/WebM/WAV/OGG akışları prisM-Engine v2026.12.0 ile süreç açmadan yerel olarak analiz edilir, aranır ve dışa aktarılır; karmaşık filtreler ve ek formatlar için izole FFmpeg alt süreci fallback olarak devreye girer.</span></li>
           <li><strong data-i18n="limits_3_title">Platform Kapsamı:</strong> <span data-i18n="limits_3_desc">Mikrofonla ses kaydı (Voiceover) ve ekran kaydı şu anda Linux'a özgüdür. Windows derlemesinde temel ses oynatımı ffplay üzerinden çalışır; doğrudan mikrofon kaydı henüz Windows'ta desteklenmemektedir.</span></li>
           <li><strong data-i18n="limits_4_title">Renk Derinliği:</strong> <span data-i18n="limits_4_desc">Önizleme 8-bit sRGB alanında çalışır. 10-bit HDR kaynak medyalar önizleme sırasında 8-bite indirgenir; nihai render FFmpeg motoru üzerinden tam bit derinliğinde dışa aktarılır.</span></li>
         </ol>

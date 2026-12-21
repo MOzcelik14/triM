@@ -49,7 +49,7 @@ The application combines an immediate-mode desktop interface built with `egui` a
 - **Multi-track editing with deterministic Undo/Redo**: Unlimited video and audio tracks, linked clip groups, compound and nested sequences, magnetic snapping, markers, and a bounded 200-step command stack.
 - **Color grading, scopes, and compositing**: Lift/Gamma/Gain color wheels, custom RGB/Luma spline curves, 6-vector HSL curves, 3D HSL qualifier, `.cube` 3D LUTs, Quad Scope (2x2), CIE 1931 chromaticity, split-screen wipe, vector masks, and 11 blend modes.
 - **Integrated audio DSP and capture**: 48 kHz stereo mixer with per-clip 6-band parametric EQ, compressor, limiter, de-esser, stereo pan, reverb/echo, master lookahead brickwall limiter, audio scrubbing, and built-in voiceover/screen recording.
-- **Hardware-aware prisM-Engine + FFmpeg export and interchange**: Native zero-FFmpeg MP4/MOV/MKV probing, seeking, and plain MP4 export via **prisM-Engine**, paired with preset-driven FFmpeg rendering (NVENC, QSV, VAAPI, AMF, VideoToolbox, CPU), persistent sequential render queue (`render_queue.json`), YouTube/MP4 chapters, and CMX 3600 EDL (with Drop-Frame `;`), FCPXML v1.9 (`RationalTime`), and OpenTimelineIO (`.otio`) import/export.
+- **Hardware-aware prisM-Engine + FFmpeg export and interchange**: Native zero-FFmpeg MP4/MOV/MKV/WebM/WAV/OGG probing, seeking, stabilization (`VideoStabilizer`), and native MP4 (H.264+AAC), MKV, WebM (AV1+Opus), WAV, and Ogg/Opus export via **prisM-Engine v2026.12.0** (with optional `--features vaapi` H.264/HEVC/VP9 decode & H.264 encode), paired with preset-driven FFmpeg rendering (NVENC, QSV, VAAPI, AMF, VideoToolbox, CPU), persistent sequential render queue (`render_queue.json`), YouTube/MP4 chapters, and CMX 3600 EDL (with Drop-Frame `;`), FCPXML v1.9 (`RationalTime`), and OpenTimelineIO (`.otio`) import/export.
 
 ## Features
 
@@ -289,9 +289,9 @@ The workspace is organized into nine Rust crates with strict separation between 
 | `trim-commands` | `Command` trait, bounded `UndoStack`, and 30+ reversible editing and inspector commands (including `RollTrimCommand` and `SlideTrimCommand`). |
 | `trim-timeline` | Playhead-centric edit point navigation and split/ripple-trim orchestration. |
 | `trim-project` | Strict atomic `.trim` save/load with `.trim.bak` rotation, portable project bundling, and `AutosaveManager` versioned snapshot recovery. |
-| `trim-media` | **prisM-Engine** strangler adapter (`prism_backend.rs` for zero-FFmpeg probing/seeking), FFmpeg/FFprobe resolution & hwaccel probing (`vaapi`, `cuda`, `qsv`, `amf`, `videotoolbox`, `vulkan`), `VideoEngine` (`ProxyMode`, `HotDecoderPool`, `FrameBufferPool`), `AudioMixer` (48 kHz 10s windowed chunk cache, `AudioBus` submixes, per-clip DSP, lookahead limiter, hot-swap recovery), waveforms, thumbnails, proxies, scene/silence detection, Whisper, and capture. |
-| `trim-render` | Dedicated OpenGL 3.3 / GLES 3.0 preview compositor (`GpuCompositor`) with 11 blend modes, vector masks, `.cube` 3D LUTs, baked 17×17×17 adjustment-layer curve LUTs, and double-buffered PBO scope readback. |
-| `trim-export` | Native **prisM-Engine** MP4 export (`prism_export.rs`), FFmpeg `-filter_complex` pipeline builder (`TimelineExporter`, `xfade`/`acrossfade` transitions, optional `-map_metadata 0`), background `ExportRunner`, persistent `RenderQueue` (`render_queue.json`), presets, and EDL/FCPXML/OTIO interchange. |
+| `trim-media` | **prisM-Engine v2026.12.0** strangler adapter (`prism_backend.rs` for zero-FFmpeg probing/seeking, GPU YUV420p streaming, session pooling, optional `--features vaapi` decode, `VideoStabilizer`), FFmpeg/FFprobe resolution & hwaccel probing (`vaapi`, `cuda`, `qsv`, `amf`, `videotoolbox`, `vulkan`), `VideoEngine` (`ProxyMode`, `HotDecoderPool`, `FrameBufferPool`, scrub seek coalescing), `AudioMixer` (48 kHz 10s windowed chunk cache, drift-free deadline pacing, `AudioBus` submixes, per-clip DSP, lookahead limiter, hot-swap recovery), waveforms, thumbnails, proxies, scene/silence detection, Whisper, and capture. |
+| `trim-render` | Dedicated OpenGL 3.3 / GLES 3.0 preview compositor (`GpuCompositor`) with `SRGB8_ALPHA8` FBO color accuracy, GPU YUV420p → RGBA8 shader conversion, 11 blend modes, vector masks, `.cube` 3D LUTs, baked 17×17×17 adjustment-layer curve LUTs, and double-buffered PBO scope readback. |
+| `trim-export` | Native **prisM-Engine** MP4 (H.264+AAC), MKV, WebM (AV1+Opus), WAV, and Ogg/Opus export (`prism_export.rs`, optional `--features vaapi` H.264 encode), FFmpeg `-filter_complex` pipeline builder (`TimelineExporter`, `xfade`/`acrossfade` transitions, optional `-map_metadata 0`), background `ExportRunner`, persistent `RenderQueue` (`render_queue.json`), presets, and EDL/FCPXML/OTIO interchange. |
 | `trim-ui` | Modular `TrimApp` (`PlaybackState`, `MediaPipeline`, `TimelineToolState`, `MonitorUiState`, `DialogHub`, `ExportHub`, `PersistenceState`), `Edit`/`Color`/`Audio` workspace layouts, timeline canvas, monitors, inspector (with Multi-Keyframe Graph Editor), scopes panel, media bin, TR/EN `i18n`, and dialogs (including Snapshot Browser). |
 | `trim-app` | Desktop executable entry point (`trim`), CLI flag handling, window options, and embedded application icon. |
 
@@ -427,7 +427,7 @@ To add a new language:
 | [serde](https://serde.rs/) / `serde_json` | Project and preferences serialization | MIT / Apache-2.0 |
 | [uuid](https://github.com/uuid-rs/uuid) | Unique clip, track, and media identifiers | MIT / Apache-2.0 |
 | [thiserror](https://github.com/dtolnay/thiserror) / `log` / `env_logger` | Structured error types and logging | MIT / Apache-2.0 |
-| [prisM-Engine](https://github.com/MOzcelik14/prisM-Engine) | Native Rust container probing, frame-accurate decoding, and MP4 export | MIT / MPL-2.0 |
+| [prisM-Engine](https://github.com/MOzcelik14/prisM-Engine) | Native Rust container probing, frame-accurate decoding, VA-API, stabilization, and MP4/MKV/WebM/WAV/Ogg-Opus export | MIT / MPL-2.0 |
 | [FFmpeg](https://ffmpeg.org/) | Fallback media decoding, complex filtering, hardware encoding, and muxing | LGPL / GPL |
 
 ## Contact
