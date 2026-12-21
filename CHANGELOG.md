@@ -9,6 +9,13 @@ All notable changes to **triM.** are documented in this file.
 - **Native Export Filters**: Added native `prisM-Engine` support for crop, temperature/tint, saturation, gamma, and playback speed in `prism_export.rs`.
 - **Native Thumbnails & Synthetic Fixtures**: Decoded and scaled image thumbnails natively via the `image` crate, and switched `seek_decoder_test.rs` to generate synthetic MP4 test fixtures natively via `prisM-Engine`.
 
+## [2026.12.1] - 2026-12-16
+
+### Maintenance, Security & CI Updates
+- **Security & Dependency Updates**: Updated `serde`/`serde_derive` (`1.0.230`) and `serde_json` (`1.0.157`) to resolve RustSec advisories (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`) and refreshed `Cargo.lock` dependencies.
+- **CI & License Policy**: Updated GitHub Actions workflows and added OSI/FSF-approved `NCSA` license allowance in `deny.toml`.
+- **Test Resilience**: Skipped the `libx264` FFmpeg oracle test gracefully when the system `ffmpeg` binary lacks `libx264`.
+
 ## [2026.11.3] - 2026-11-28
 
 ### Engineering Hardening, Professional Workflow, 4K Performance & Ecosystem
