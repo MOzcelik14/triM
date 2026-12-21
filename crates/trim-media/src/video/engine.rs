@@ -20,6 +20,7 @@ pub struct VideoEngine {
     pub clip_last_frames: HashMap<String, Arc<RgbaImage>>,
     pub last_rendered_frame: Option<Arc<RgbaImage>>,
     pub is_decoding_seek: bool,
+    pending_seek_key: Option<(String, u64)>,
     pub use_proxies: bool,
     pub proxy_mode: trim_core::preferences::ProxyMode,
     pub prefer_gpu_yuv: bool,
@@ -43,6 +44,7 @@ impl VideoEngine {
             clip_last_frames: HashMap::new(),
             last_rendered_frame: None,
             is_decoding_seek: false,
+            pending_seek_key: None,
             use_proxies: false,
             proxy_mode: trim_core::preferences::ProxyMode::Auto,
             prefer_gpu_yuv: false,
@@ -87,6 +89,7 @@ impl VideoEngine {
         self.clip_last_frames.clear();
         self.last_rendered_frame = None;
         self.is_decoding_seek = false;
+        self.pending_seek_key = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -192,14 +195,18 @@ impl VideoEngine {
             self.clip_last_frames.insert(clip.id.clone(), c.clone());
             self.last_raw_source_frame = Some(c.clone());
             self.is_decoding_seek = false;
+            self.pending_seek_key = None;
             return (Some(c), None);
         }
 
         if let Some(prev) = self.clip_last_frames.get(&clip.id).cloned() {
-            if !is_playing && !self.is_decoding_seek {
+            if !is_playing
+                && (!self.is_decoding_seek || self.pending_seek_key.as_ref() != Some(&key))
+            {
                 self.async_decoder
                     .request_seek_sized(eff_path, src_t, target_w, target_h);
                 self.is_decoding_seek = true;
+                self.pending_seek_key = Some(key);
             }
             return (Some(prev), None);
         }
@@ -413,9 +420,10 @@ impl VideoEngine {
             return Vec::new();
         }
 
-        if let Some(res) = self.async_decoder.poll_result() {
+        while let Some(res) = self.async_decoder.poll_result() {
             if res.id == self.async_decoder.latest_req_id {
                 self.is_decoding_seek = false;
+                self.pending_seek_key = None;
             }
             if let Some(frame) = res.frame {
                 let key = (res.path.clone(), (res.time * 1000.0).round() as u64);
@@ -721,11 +729,12 @@ impl VideoEngine {
                         }
                     }
 
-                    // Trigger non-blocking async seek if not already in flight
-                    if !self.is_decoding_seek {
+                    // Trigger non-blocking async seek when idle or when the scrubbed timestamp changed
+                    if !self.is_decoding_seek || self.pending_seek_key.as_ref() != Some(&key) {
                         self.async_decoder
                             .request_seek_sized(eff_path, src_t, canvas_w, canvas_h);
                         self.is_decoding_seek = true;
+                        self.pending_seek_key = Some(key);
                     }
 
                     if let Some(last_raw) = &self.last_raw_source_frame {
