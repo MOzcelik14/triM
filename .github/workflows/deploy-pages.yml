@@ -7,8 +7,6 @@ on:
       - "docs/**"
       - "Cargo.toml"
       - ".github/workflows/deploy-pages.yml"
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
