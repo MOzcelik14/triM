@@ -18,9 +18,9 @@ thiserror = { workspace = true }
 log = { workspace = true }
 uuid = { workspace = true }
 tempfile = { workspace = true }
-media-core = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
-media-container = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
-media-audio = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
-media-video = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
-media-codecs = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
-media-engine = { git = "https://github.com/MOzcelik14/prisM-Engine.git", branch = "main" }
+media-core = { git = "https://github.com/MOzcelik14/prisM-Engine.git", tag = "v2026.12.0" }
+media-container = { git = "https://github.com/MOzcelik14/prisM-Engine.git", tag = "v2026.12.0" }
+media-audio = { git = "https://github.com/MOzcelik14/prisM-Engine.git", tag = "v2026.12.0" }
+media-video = { git = "https://github.com/MOzcelik14/prisM-Engine.git", tag = "v2026.12.0" }
+media-codecs = { git = "https://github.com/MOzcelik14/prisM-Engine.git", tag = "v2026.12.0" }
+media-engine = { git = "https://github.com/MOzcelik14/prisM-Engine.git", tag = "v2026.12.0" }

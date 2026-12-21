@@ -2239,16 +2239,16 @@ dependencies = [
 
 [[package]]
 name = "media-audio"
-version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#0f80df82f23fa1f6e1437605d0ff96102c2adbaf"
+version = "2026.12.0"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?tag=v2026.12.0#78e2756032ee3c24c2bf841cf72f7dadc111b4ee"
 dependencies = [
  "media-core",
 ]
 
 [[package]]
 name = "media-codecs"
-version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#0f80df82f23fa1f6e1437605d0ff96102c2adbaf"
+version = "2026.12.0"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?tag=v2026.12.0#78e2756032ee3c24c2bf841cf72f7dadc111b4ee"
 dependencies = [
  "media-audio",
  "media-core",
@@ -2267,8 +2267,8 @@ dependencies = [
 
 [[package]]
 name = "media-container"
-version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#0f80df82f23fa1f6e1437605d0ff96102c2adbaf"
+version = "2026.12.0"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?tag=v2026.12.0#78e2756032ee3c24c2bf841cf72f7dadc111b4ee"
 dependencies = [
  "media-core",
  "media-io",
@@ -2276,13 +2276,13 @@ dependencies = [
 
 [[package]]
 name = "media-core"
-version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#0f80df82f23fa1f6e1437605d0ff96102c2adbaf"
+version = "2026.12.0"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?tag=v2026.12.0#78e2756032ee3c24c2bf841cf72f7dadc111b4ee"
 
 [[package]]
 name = "media-engine"
-version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#0f80df82f23fa1f6e1437605d0ff96102c2adbaf"
+version = "2026.12.0"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?tag=v2026.12.0#78e2756032ee3c24c2bf841cf72f7dadc111b4ee"
 dependencies = [
  "media-audio",
  "media-codecs",
@@ -2294,16 +2294,16 @@ dependencies = [
 
 [[package]]
 name = "media-io"
-version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#0f80df82f23fa1f6e1437605d0ff96102c2adbaf"
+version = "2026.12.0"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?tag=v2026.12.0#78e2756032ee3c24c2bf841cf72f7dadc111b4ee"
 dependencies = [
  "media-core",
 ]
 
 [[package]]
 name = "media-video"
-version = "0.1.0"
-source = "git+https://github.com/MOzcelik14/prisM-Engine.git?branch=main#0f80df82f23fa1f6e1437605d0ff96102c2adbaf"
+version = "2026.12.0"
+source = "git+https://github.com/MOzcelik14/prisM-Engine.git?tag=v2026.12.0#78e2756032ee3c24c2bf841cf72f7dadc111b4ee"
 dependencies = [
  "media-core",
 ]
