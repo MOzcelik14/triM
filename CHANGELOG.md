@@ -2,12 +2,14 @@
 
 All notable changes to **triM.** are documented in this file.
 
-## [Unreleased] — prisM-Engine Integration (`feat/prism-engine-integration`)
+## [2026.12.2] - 2026-12-21
 
-### Native Media Engine Strangler Integration
-- **Zero-FFmpeg Media Probing, Seeking & Plain MP4 Export**: Integrated **prisM-Engine** (`media-core`, `media-audio`, `media-video`, `media-codecs`, `media-engine`) via `crates/trim-media/src/prism_backend.rs` and `crates/trim-export/src/prism_export.rs`, with automatic FFmpeg fallback for unsupported formats or complex filtergraphs.
-- **Native Export Filters**: Added native `prisM-Engine` support for crop, temperature/tint, saturation, gamma, and playback speed in `prism_export.rs`.
-- **Native Thumbnails & Synthetic Fixtures**: Decoded and scaled image thumbnails natively via the `image` crate, and switched `seek_decoder_test.rs` to generate synthetic MP4 test fixtures natively via `prisM-Engine`.
+### prisM-Engine v2026.12.0, GPU Color & Playback Hardening
+- **prisM-Engine `v2026.12.0` CalVer Sabitlemesi**: `prisM-Engine` `v2026.12.0` etiketine sabitlendi (VA-API H.264/HEVC/VP9 decode & H.264 encode, native WebM/AV1/Opus/MKV/WAV dışa aktarım, `VideoStabilizer`).
+- **HEVC B-frame Düzeltmeleri**: HEVC B-frame RPS/`RefPicList`/`POC` ve `ChromaOffsetL0`/`L1` (pembe blok) sorunları giderildi.
+- **Ses Kalitesi ve Zamanlama**: `AacDecoder` uzun pencere `3–24 kHz` bant düzeltmesi, ses chunk ön-ısınma/kırpma hizalaması ve `AudioPlaybackWorker` drift-free deadline pacing (`60ms` gecikme) eklendi.
+- **GPU Renk Doğruluğu (`trim-render`)**: `SRGB8_ALPHA8` FBO düzeltmesi ile çift gama / fazla parlaklık sorunu giderildi.
+- **Scrubbing Performansı (`VideoEngine`)**: Scrubbing seek coalescing (`pending_seek_key`) düzeltmesi ile zaman çizelgesinde gezinme tepkiselliği iyileştirildi.
 
 ## [2026.12.1] - 2026-12-16
 
