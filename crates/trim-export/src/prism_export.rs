@@ -584,7 +584,8 @@ pub fn try_export_mp4_prism(
 
     let video_tb = TimeBase::new(fps_den, fps_num).map_err(|e| e.to_string())?;
     let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
-    let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);
+    let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den)
+        .with_prefer_hardware(cfg!(all(feature = "vaapi", target_os = "linux")));
     cfg.container = container;
     if expected_has_audio != Some(true) {
         cfg.audio = None;
@@ -1038,7 +1039,8 @@ fn export_composite_mp4_prism(
 
     let video_tb = TimeBase::new(fps_den, fps_num).map_err(|e| e.to_string())?;
     let audio_tb = TimeBase::new(1, 48_000).map_err(|e| e.to_string())?;
-    let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den);
+    let mut cfg = ExportConfig::new(target_w, target_h, fps_num, fps_den)
+        .with_prefer_hardware(cfg!(all(feature = "vaapi", target_os = "linux")));
     cfg.container = container;
     let has_any_audio = has_audio_tracks
         || project
