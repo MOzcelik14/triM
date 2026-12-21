@@ -2,7 +2,7 @@ use super::{AudioMixer, AudioStreamPlayer, SAMPLE_RATE};
 use std::sync::{Arc, Condvar, Mutex};
 use trim_core::project::Project;
 
-const DEFAULT_SINK_LATENCY_SECS: f64 = 0.025;
+const DEFAULT_SINK_LATENCY_SECS: f64 = 0.060;
 const WORKER_CHUNK_SECS: f64 = 0.020;
 
 /// Plans the next timeline audio interval `(lo_t, hi_t, reverse_dir)` for a playback tick.
@@ -147,11 +147,15 @@ impl AudioPlaybackWorker {
             .spawn(move || {
                 let mut player = AudioStreamPlayer::new();
                 let mut last_gen = 0u64;
+                let mut playback_origin: Option<std::time::Instant> = None;
+                let mut chunks_sent: u64 = 0;
                 loop {
                     let (gen, project_opt, cur_t, speed, master_vol) = {
                         let (lock, cv) = &*shared_worker;
                         let Ok(mut st) = lock.lock() else { break };
                         while !st.shutdown && !st.active {
+                            playback_origin = None;
+                            chunks_sent = 0;
                             if st.generation != last_gen {
                                 last_gen = st.generation;
                                 drop(st);
@@ -186,6 +190,8 @@ impl AudioPlaybackWorker {
                         player.stop();
                         player.prepare();
                         mixer.reset_limiter();
+                        playback_origin = None;
+                        chunks_sent = 0;
                         last_gen = gen;
                     }
 
@@ -234,8 +240,26 @@ impl AudioPlaybackWorker {
                         }
                     }
 
-                    // Pace the worker near real-time (20ms chunks) while keeping ~20ms lead
-                    std::thread::sleep(std::time::Duration::from_millis(18));
+                    // Drift-free deadline pacing: pre-fill 2 chunks (40ms) ahead of real-time
+                    // so pw-cat/paplay never underrun even when render_audio_interval or OS sleep jitters.
+                    let now = std::time::Instant::now();
+                    let origin = *playback_origin.get_or_insert(now);
+                    chunks_sent = chunks_sent.saturating_add(1);
+                    let lead_chunks = chunks_sent.saturating_sub(2);
+                    let target_elapsed =
+                        std::time::Duration::from_secs_f64(lead_chunks as f64 * WORKER_CHUNK_SECS);
+                    let actual_elapsed = now.saturating_duration_since(origin);
+                    if let Some(wait) = target_elapsed.checked_sub(actual_elapsed) {
+                        if !wait.is_zero() {
+                            std::thread::sleep(wait);
+                        }
+                    } else if actual_elapsed.saturating_sub(target_elapsed)
+                        > std::time::Duration::from_millis(250)
+                    {
+                        // Re-anchor after a long stall (e.g. cold chunk decode) to avoid burst-dumping.
+                        playback_origin = Some(now);
+                        chunks_sent = 2;
+                    }
                 }
                 player.stop();
             })

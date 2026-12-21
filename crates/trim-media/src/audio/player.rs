@@ -106,7 +106,7 @@ impl AudioStreamPlayer {
                             "--format=s16",
                             "--rate=48000",
                             "--channels=2",
-                            "--latency=20ms",
+                            "--latency=60ms",
                             "-",
                         ])
                         .stdin(Stdio::piped())
@@ -122,7 +122,7 @@ impl AudioStreamPlayer {
                             "--format=s16le",
                             "--rate=48000",
                             "--channels=2",
-                            "--latency-msec=25",
+                            "--latency-msec=60",
                         ])
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())

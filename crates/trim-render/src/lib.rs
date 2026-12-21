@@ -152,7 +152,14 @@ impl GpuCompositor {
             let exts = gl.supported_extensions();
             let supports_srgb_framebuffer =
                 exts.iter().any(|ext| ext.ends_with("ARB_framebuffer_sRGB"));
-            let fbo_internal_format = glow::RGBA8 as i32;
+            // egui_glow 0.29+ samples textures with SRGB_TEXTURES enabled (`srgba_gamma_from_linear`),
+            // expecting `SRGB8_ALPHA8` so hardware decodes sRGB -> linear on fetch before egui re-encodes.
+            // We disable `FRAMEBUFFER_SRGB` while rendering into `fbo` so our shader writes sRGB directly.
+            let fbo_internal_format = if supports_srgb_framebuffer {
+                glow::SRGB8_ALPHA8 as i32
+            } else {
+                glow::RGBA8 as i32
+            };
 
             let fbo_texture = match Self::create_texture_with_format(
                 &gl,
@@ -207,7 +214,7 @@ impl GpuCompositor {
                 &gl,
                 fbo_width,
                 fbo_height,
-                fbo_internal_format,
+                glow::RGBA8 as i32,
             ) {
                 Ok(t) => t,
                 Err(e) => {
@@ -608,12 +615,15 @@ impl GpuCompositor {
         }
         self.fbo_width = clamped_w;
         self.fbo_height = clamped_h;
-        for tex in [self.fbo_texture, self.backdrop_texture] {
+        for (tex, internal_fmt) in [
+            (self.fbo_texture, self.fbo_internal_format),
+            (self.backdrop_texture, glow::RGBA8 as i32),
+        ] {
             self.gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             self.gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                self.fbo_internal_format,
+                internal_fmt,
                 self.fbo_width as i32,
                 self.fbo_height as i32,
                 0,
