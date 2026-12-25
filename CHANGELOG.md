@@ -2,6 +2,13 @@
 
 All notable changes to **triM.** are documented in this file.
 
+## [2026.12.3] - 2026-12-25
+
+### Maintenance, Dependencies, Docs & CI Fixes
+- **Windows CI & Manifest Hygiene**: Fixed Windows `unused_mut`/`unused_variables` Clippy errors in `trim-media/src/screen_record.rs`, removed unused `log` dependency from `trim-core`, and inherited `repository.workspace = true` in `trim-app`.
+- **Dependencies**: Upgraded `rfd` (`0.15.4` → `0.17.2`) and updated 24 lockfile packages (`opus-pure`, `thiserror`, `uuid`, `rustix`, `zune-jpeg`, `libc`, etc.).
+- **Documentation & Pages CI**: Refreshed `README.md`, `README.tr.md`, `CONTRIBUTING.md`, and `docs/` for `prisM-Engine v2026.12.0` capabilities; removed the redundant `release: published` trigger in `deploy-pages.yml` that conflicted with `github-pages` branch protection.
+
 ## [2026.12.2] - 2026-12-21
 
 ### prisM-Engine v2026.12.0, GPU Color & Playback Hardening
