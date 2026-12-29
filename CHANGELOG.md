@@ -2,6 +2,14 @@
 
 All notable changes to **triM.** are documented in this file.
 
+## [2026.12.4] - 2026-12-29
+
+### New Features & Security Maintenance
+- **Beat Detection & Beat-Sync Cut (`trim-media`, `trim-ui`)**: Added energy-based rhythmic beat detection (`detect_beats_in_file` via `prisM-Engine` PCM extraction with FFmpeg fallback), undoable beat markers (`Beat N`), and one-click splitting of selected clips at beat markers.
+- **Freeze Frame / Hold Frame (`trim-ui`)**: Added `❄ Kare Dondur (2 sn Freeze Frame)` action in the Speed inspector card to capture the frame under the playhead as a PNG in app data storage, register it in the media pool, and ripple-insert a hold clip atomically (undoable).
+- **Auto-Reframe 16:9 → 9:16 (`trim-media`, `trim-ui`)**: Added background horizontal subject/motion tracking (`analyze_auto_reframe`) with EMA smoothing and deadzone reduction, applying undoable `pos_x` keyframes (and scaling for portrait sequences or 9:16 crop window for landscape sequences).
+- **Security Advisory Policy**: Updated `deny.toml` to document/ignore transitive `RUSTSEC-2026-0724` (`zbus 4.4.0` via `accesskit_unix 0.12.3`, no patched `4.x` release).
+
 ## [2026.12.3] - 2026-12-25
 
 ### Maintenance, Dependencies, Docs & CI Fixes
