@@ -690,4 +690,58 @@ impl TrimApp {
             }
         };
     }
+
+    /// Launches background subject/motion analysis for 16:9 → 9:16 Auto-Reframe on `clip_id`.
+    pub fn trigger_auto_reframe_9x16(&mut self, track_id: &str, clip_id: &str) {
+        let Some(track) = self.project.timeline.get_track_by_id(track_id) else {
+            self.set_status("İz (track) bulunamadı", "Track not found");
+            return;
+        };
+        if track.locked {
+            self.set_status(
+                "Kilitli izde otomatik kadrajlama yapılamaz",
+                "Cannot auto-reframe on a locked track",
+            );
+            return;
+        }
+        let Some(clip) = track.get_clip_by_id(clip_id).cloned() else {
+            self.set_status("Klip bulunamadı", "Clip not found");
+            return;
+        };
+        let Some(media) = self.project.get_media(&clip.media_id).cloned() else {
+            self.set_status(
+                "Klibe ait medya dosyası bulunamadı",
+                "Media item for clip not found",
+            );
+            return;
+        };
+        if media.media_type != trim_core::media::MediaType::Video {
+            self.set_status(
+                "Otomatik kadrajlama yalnızca video kliplerde kullanılabilir",
+                "Auto-reframe is only available for video clips",
+            );
+            return;
+        }
+
+        let file_path = std::path::PathBuf::from(&media.file_path);
+        let s_in = clip.source_in;
+        let s_out = clip.effective_source_out();
+        let tx = self.bg_tasks.tx.clone();
+        let tid = track_id.to_string();
+        let cid = clip_id.to_string();
+        self.bg_tasks.active_count = self.bg_tasks.active_count.saturating_add(1);
+        self.set_status(
+            "📱 Otomatik kadrajlama (16:9 → 9:16) analiz ediliyor...",
+            "📱 Analyzing auto-reframe (16:9 → 9:16)...",
+        );
+
+        std::thread::spawn(move || {
+            let result = trim_media::analyze_auto_reframe(&file_path, s_in, s_out, 0.5);
+            let _ = tx.send(crate::app::BackgroundTaskMsg::AutoReframeDone {
+                track_id: tid,
+                clip_id: cid,
+                result,
+            });
+        });
+    }
 }

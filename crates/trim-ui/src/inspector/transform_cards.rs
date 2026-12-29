@@ -275,6 +275,23 @@ pub(super) fn render_transform_card(
                         }
                     });
             });
+
+            ui.add_space(4.0);
+            let btn_reframe = ui.add_sized(
+                [ui.available_width(), 24.0],
+                Button::new(RichText::new("📱  Otomatik Kadrajla (16:9 → 9:16)").size(11.0)),
+            );
+            if btn_reframe
+                .on_hover_text(
+                    "Hareket ve odak analizine göre klibi 9:16 dikey kadraja otomatik takip eder (geri alınabilir).",
+                )
+                .clicked()
+            {
+                *action = Some(InspectorAction::AutoReframe9x16 {
+                    track_id: String::new(),
+                    clip_id: clip.id.clone(),
+                });
+            }
         },
     );
 }

@@ -652,6 +652,21 @@ impl TrimApp {
                                         );
                                     }
                                 }
+                                InspectorAction::AutoReframe9x16 { track_id, clip_id } => {
+                                    let resolved_track = if track_id.is_empty() {
+                                        self.canvas_state
+                                            .selected_clip_pairs
+                                            .iter()
+                                            .find(|(_, c)| c == &clip_id)
+                                            .map(|(t, _)| t.clone())
+                                            .unwrap_or_default()
+                                    } else {
+                                        track_id
+                                    };
+                                    if !resolved_track.is_empty() {
+                                        self.trigger_auto_reframe_9x16(&resolved_track, &clip_id);
+                                    }
+                                }
                                 InspectorAction::TriggerTranscribe => {
                                     self.open_transcribe_dialog_for_selected();
                                 }

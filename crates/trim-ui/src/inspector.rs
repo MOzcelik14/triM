@@ -47,6 +47,10 @@ pub enum InspectorAction {
         clip_id: String,
         hold_secs: f64,
     },
+    AutoReframe9x16 {
+        track_id: String,
+        clip_id: String,
+    },
     TriggerTranscribe,
     ImportSubtitles,
     ExportSubtitles,

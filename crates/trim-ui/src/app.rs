@@ -264,6 +264,11 @@ pub enum BackgroundTaskMsg {
         clip_id: String,
         result: Result<trim_media::BeatAnalysisResult, String>,
     },
+    AutoReframeDone {
+        track_id: String,
+        clip_id: String,
+        result: Result<Vec<trim_media::ReframeKeyframe>, String>,
+    },
     MediaAnalyzed {
         bin_id: Option<String>,
         result: Result<trim_core::MediaItem, String>,

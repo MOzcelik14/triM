@@ -2,6 +2,7 @@
 
 pub mod analyzer;
 pub mod audio;
+pub mod auto_reframe;
 pub mod beat_detect;
 pub mod dsp;
 pub mod ffmpeg;
@@ -23,6 +24,9 @@ pub use analyzer::{
     ProbeError,
 };
 pub use audio::{AudioMixer, AudioStreamPlayer, SAMPLE_RATE};
+pub use auto_reframe::{
+    analyze_auto_reframe, estimate_subject_center_x, smooth_reframe_centers, ReframeKeyframe,
+};
 pub use beat_detect::{detect_beats_from_mono_pcm, detect_beats_in_file, BeatAnalysisResult};
 pub use dsp::LookaheadLimiter;
 pub use ffmpeg::{

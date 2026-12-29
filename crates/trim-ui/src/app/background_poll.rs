@@ -159,6 +159,7 @@ impl TrimApp {
                     | BackgroundTaskMsg::BundleDone { .. }
                     | BackgroundTaskMsg::MotionTrackDone { .. }
                     | BackgroundTaskMsg::BeatDetectDone { .. }
+                    | BackgroundTaskMsg::AutoReframeDone { .. }
             );
             if is_cancellable_task {
                 self.bg_tasks.active_count = self.bg_tasks.active_count.saturating_sub(1);
@@ -189,6 +190,139 @@ impl TrimApp {
                 }
             }
             match msg {
+                BackgroundTaskMsg::AutoReframeDone {
+                    track_id,
+                    clip_id,
+                    result,
+                } => match result {
+                    Ok(kfs) => {
+                        if kfs.is_empty() {
+                            self.set_status(
+                                "📱 Otomatik kadrajlama için anahtar kare üretilemedi.",
+                                "📱 No keyframes produced for auto-reframe.",
+                            );
+                        } else if let Some(before) = self
+                            .project
+                            .timeline
+                            .get_track_by_id(&track_id)
+                            .and_then(|t| t.get_clip_by_id(&clip_id))
+                            .cloned()
+                        {
+                            let mut after = before.clone();
+                            let proj_w = (self.project.timeline.width.max(1)) as f64;
+                            let proj_h = (self.project.timeline.height.max(1)) as f64;
+                            let (src_w, src_h) = self
+                                .project
+                                .get_media(&before.media_id)
+                                .map(|m| (m.width.max(1) as f64, m.height.max(1) as f64))
+                                .unwrap_or((1920.0, 1080.0));
+                            let src_aspect = src_w / src_h;
+                            let target_aspect = 9.0 / 16.0;
+                            let portrait_seq = proj_h > proj_w;
+
+                            let mut pos_x_kfs = Vec::with_capacity(kfs.len());
+                            if portrait_seq {
+                                let seq_aspect = proj_w / proj_h;
+                                let fill_scale = (src_aspect / seq_aspect).max(1.0);
+                                let final_w = proj_w * fill_scale;
+                                let max_pan = ((final_w - proj_w) * 0.5).max(0.0);
+                                after.scale = fill_scale;
+                                after.crop_left = 0.0;
+                                after.crop_right = 0.0;
+                                for kf in &kfs {
+                                    let cx = kf.normalized_center_x.clamp(0.0, 1.0) as f64;
+                                    let px = ((0.5 - cx) * final_w).clamp(-max_pan, max_pan);
+                                    pos_x_kfs.push(trim_core::keyframe::Keyframe::new(
+                                        kf.time_offset,
+                                        px,
+                                        trim_core::keyframe::Interpolation::EaseInOut,
+                                    ));
+                                }
+                            } else {
+                                let window_frac = (target_aspect / src_aspect).clamp(0.1, 1.0);
+                                let mean_cx = kfs
+                                    .iter()
+                                    .map(|k| k.normalized_center_x.clamp(0.0, 1.0) as f64)
+                                    .sum::<f64>()
+                                    / kfs.len() as f64;
+                                let half_win = window_frac * 0.5;
+                                let center = mean_cx.clamp(half_win, 1.0 - half_win);
+                                after.crop_left = (center - half_win).clamp(0.0, 0.95) as f32;
+                                after.crop_right =
+                                    (1.0 - (center + half_win)).clamp(0.0, 0.95) as f32;
+                                let max_pan = (proj_w * 0.5 * (1.0 - window_frac)).max(0.0);
+                                for kf in &kfs {
+                                    let cx = kf.normalized_center_x.clamp(0.0, 1.0) as f64;
+                                    let px = ((0.5 - cx) * proj_w).clamp(-max_pan, max_pan);
+                                    pos_x_kfs.push(trim_core::keyframe::Keyframe::new(
+                                        kf.time_offset,
+                                        px,
+                                        trim_core::keyframe::Interpolation::EaseInOut,
+                                    ));
+                                }
+                            }
+
+                            if let Some(first) = pos_x_kfs.first() {
+                                after.pos_x = first.value;
+                            }
+                            let kf_count = pos_x_kfs.len();
+                            after.keyframes.insert("pos_x".to_string(), pos_x_kfs);
+
+                            let cmd = Box::new(trim_commands::ModifyClipCommand::new(
+                                "Otomatik Kadrajla (9:16)",
+                                track_id,
+                                before,
+                                after,
+                            ));
+                            if let Err(err) = self.undo_stack.push(cmd, &mut self.project.timeline)
+                            {
+                                self.status_message = match self.lang() {
+                                    Language::Turkish => {
+                                        format!("Otomatik kadrajlama uygulanamadı: {err}")
+                                    }
+                                    Language::English => {
+                                        format!("Failed to apply auto-reframe: {err}")
+                                    }
+                                };
+                            } else {
+                                self.media.video_engine.clear_cache();
+                                self.monitor.last_rendered_monitor_frame = None;
+                                self.monitor.scopes_panel.mark_dirty();
+                                self.project.mark_dirty();
+                                self.status_message = match self.lang() {
+                                    Language::Turkish => {
+                                        if portrait_seq {
+                                            format!(
+                                                "📱 Otomatik kadrajlama (9:16) uygulandı ({kf_count} keyframe)."
+                                            )
+                                        } else {
+                                            format!(
+                                                "📱 9:16 dikey kırpma ve takip uygulandı ({kf_count} keyframe). Tam ekran için sekansı 9:16 yapabilirsiniz."
+                                            )
+                                        }
+                                    }
+                                    Language::English => {
+                                        if portrait_seq {
+                                            format!(
+                                                "📱 Auto-reframe (9:16) applied ({kf_count} keyframes)."
+                                            )
+                                        } else {
+                                            format!(
+                                                "📱 9:16 crop & tracking applied ({kf_count} keyframes). Switch sequence to 9:16 to fill vertically."
+                                            )
+                                        }
+                                    }
+                                };
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.status_message = match self.lang() {
+                            Language::Turkish => format!("Otomatik kadrajlama hatası: {e}"),
+                            Language::English => format!("Auto-reframe error: {e}"),
+                        };
+                    }
+                },
                 BackgroundTaskMsg::BeatDetectDone {
                     track_id,
                     clip_id,
