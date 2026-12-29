@@ -2,6 +2,7 @@
 
 pub mod analyzer;
 pub mod audio;
+pub mod beat_detect;
 pub mod dsp;
 pub mod ffmpeg;
 pub mod frame_pool;
@@ -22,6 +23,7 @@ pub use analyzer::{
     ProbeError,
 };
 pub use audio::{AudioMixer, AudioStreamPlayer, SAMPLE_RATE};
+pub use beat_detect::{detect_beats_from_mono_pcm, detect_beats_in_file, BeatAnalysisResult};
 pub use dsp::LookaheadLimiter;
 pub use ffmpeg::{
     apply_no_window, create_command, detect_available_encoders, detect_vaapi_device,

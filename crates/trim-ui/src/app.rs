@@ -259,6 +259,11 @@ pub enum BackgroundTaskMsg {
         old_masks: Vec<trim_core::mask::Mask>,
         result: Result<Vec<(f64, f64, f64)>, String>,
     },
+    BeatDetectDone {
+        track_id: String,
+        clip_id: String,
+        result: Result<trim_media::BeatAnalysisResult, String>,
+    },
     MediaAnalyzed {
         bin_id: Option<String>,
         result: Result<trim_core::MediaItem, String>,

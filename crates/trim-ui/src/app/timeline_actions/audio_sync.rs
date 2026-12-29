@@ -364,6 +364,144 @@ impl TrimApp {
         }
     }
 
+    /// Detects rhythmic beats in the selected audio/video clip in a background thread
+    /// and places undoable Beat Markers (`#38BDF8`) on the timeline.
+    pub fn trigger_beat_detect_for_clip(&mut self, track_id: &str, clip_id: &str) {
+        let Some(clip) = self
+            .project
+            .timeline
+            .get_track_by_id(track_id)
+            .and_then(|t| t.get_clip_by_id(clip_id))
+            .cloned()
+        else {
+            return;
+        };
+
+        let media_path = if let Some(media) = self.project.get_media(&clip.media_id) {
+            std::path::PathBuf::from(&media.file_path)
+        } else {
+            std::path::PathBuf::from(&clip.media_id)
+        };
+
+        if !media_path.exists() {
+            self.set_status(
+                "Klibin kaynak medya dosyası bulunamadı.",
+                "Source media file for clip was not found.",
+            );
+            return;
+        }
+
+        let source_in = clip.source_in;
+        let source_out = clip.effective_source_out();
+        let tr_id = track_id.to_string();
+        let cl_id = clip_id.to_string();
+
+        self.set_status(
+            "♪ Ritim (Beat) arka planda analiz ediliyor...",
+            "♪ Analyzing rhythm (beats) in background...",
+        );
+        self.bg_tasks.active_count += 1;
+        self.bg_tasks
+            .cancel_flag
+            .store(false, std::sync::atomic::Ordering::Release);
+        let tx = self.bg_tasks.tx.clone();
+        std::thread::spawn(move || {
+            let result = trim_media::detect_beats_in_file(&media_path, source_in, source_out, 0.5);
+            let _ = tx.send(crate::app::BackgroundTaskMsg::BeatDetectDone {
+                track_id: tr_id,
+                clip_id: cl_id,
+                result,
+            });
+        });
+    }
+
+    /// Splits currently selected clips at every Beat Marker falling within their bounds
+    /// as a single atomic Undo/Redo `MacroCommand`.
+    pub fn cut_selected_clips_at_beat_markers(&mut self) {
+        let beat_times: Vec<f64> = self
+            .project
+            .timeline
+            .markers
+            .iter()
+            .filter(|m| m.name.starts_with("Beat ") || m.color.eq_ignore_ascii_case("#38BDF8"))
+            .map(|m| m.time)
+            .collect();
+
+        if beat_times.is_empty() {
+            self.set_status(
+                "Önce bir ses/video klibinde 'Ritim Algıla (Beat)' çalıştırın.",
+                "Run 'Detect Beats' on an audio/video clip first.",
+            );
+            return;
+        }
+
+        let selected = self.canvas_state.selected_clip_pairs.clone();
+        if selected.is_empty() {
+            self.set_status(
+                "Ritme göre kesmek için en az bir klip seçin.",
+                "Select at least one clip to cut at beat markers.",
+            );
+            return;
+        }
+
+        let mut cmds: Vec<Box<dyn trim_commands::Command>> = Vec::new();
+        let mut total_cuts = 0usize;
+        for (tr_id, cl_id) in selected {
+            let Some(clip) = self
+                .project
+                .timeline
+                .get_track_by_id(&tr_id)
+                .and_then(|t| t.get_clip_by_id(&cl_id))
+            else {
+                continue;
+            };
+            let cuts: Vec<f64> = beat_times
+                .iter()
+                .copied()
+                .filter(|&t| t > clip.timeline_in + 0.05 && t < clip.timeline_out - 0.05)
+                .collect();
+            if !cuts.is_empty() {
+                total_cuts += cuts.len();
+                cmds.push(Box::new(trim_commands::BatchSplitClipCommand::new(
+                    &tr_id, &cl_id, cuts,
+                )));
+            }
+        }
+
+        if cmds.is_empty() {
+            self.set_status(
+                "Seçili kliplerin sınırları içinde ritim işaretçisi bulunamadı.",
+                "No beat markers fall within the selected clip bounds.",
+            );
+            return;
+        }
+
+        let macro_cmd = Box::new(trim_commands::MacroCommand::new(
+            "Ritme Göre Kes (Beat-Sync)",
+            cmds,
+        ));
+        match self.undo_stack.push(macro_cmd, &mut self.project.timeline) {
+            Ok(()) => {
+                self.project.mark_dirty();
+                self.media.last_rendered_dirty = true;
+                self.status_message = match self.lang() {
+                    crate::i18n::Language::Turkish => {
+                        format!("✂ Ritim işaretçilerinden {total_cuts} kesim yapıldı.")
+                    }
+                    crate::i18n::Language::English => {
+                        format!("✂ Made {total_cuts} cut(s) at beat markers.")
+                    }
+                };
+            }
+            Err(e) => {
+                self.status_message = match self.lang() {
+                    crate::i18n::Language::Turkish => format!("⚠ Ritim kesimi başarısız: {e}"),
+                    crate::i18n::Language::English => format!("⚠ Beat-sync cut failed: {e}"),
+                };
+            }
+        }
+    }
+
     /// Aligns selected clips across different tracks using their media container's SMPTE `timecode_start`.
     pub fn align_selected_clips_by_timecode(&mut self) {
         if self.canvas_state.selected_clip_pairs.len() < 2 {

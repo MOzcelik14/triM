@@ -106,6 +106,54 @@ pub(in crate::inspector) fn render_audio_card(
                 }
             });
 
+            prop_row(ui, "Ritim / Beat", |ui| {
+                ui.horizontal(|ui| {
+                    let half_w = ((ui.available_width() - 6.0) * 0.5).max(80.0);
+                    let beat_btn = Button::new(
+                        RichText::new("♪ Ritim Algıla")
+                            .size(10.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(0x16, 0x35, 0x4f))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x38, 0xbd, 0xf8)))
+                    .rounding(Rounding::same(5.0))
+                    .min_size(Vec2::new(half_w, 22.0));
+                    if ui
+                        .add(beat_btn)
+                        .on_hover_text(
+                            "Müzik/ses klibindeki ritim vuruşlarını (BPM) algılar ve zaman çizelgesine Beat Marker ekler",
+                        )
+                        .clicked()
+                    {
+                        *action = Some(InspectorAction::TriggerBeatDetect {
+                            track_id: track_id.to_string(),
+                            clip_id: clip.id.clone(),
+                        });
+                    }
+
+                    let cut_btn = Button::new(
+                        RichText::new("✂ Ritimde Kes")
+                            .size(10.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(0x23, 0x2c, 0x42))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x60, 0xa5, 0xfa)))
+                    .rounding(Rounding::same(5.0))
+                    .min_size(Vec2::new(half_w, 22.0));
+                    if ui
+                        .add(cut_btn)
+                        .on_hover_text(
+                            "Seçili klipleri zaman çizelgesindeki Beat Marker noktalarından tek seferde keser",
+                        )
+                        .clicked()
+                    {
+                        *action = Some(InspectorAction::CutClipsAtBeatMarkers);
+                    }
+                });
+            });
+
             prop_row(ui, "EQ Profili", |ui| {
                 egui::ComboBox::from_id_salt("clip_eq_preset")
                     .selected_text(clip.eq_preset.label())

@@ -37,6 +37,11 @@ pub enum InspectorAction {
         track_id: String,
         clip_id: String,
     },
+    TriggerBeatDetect {
+        track_id: String,
+        clip_id: String,
+    },
+    CutClipsAtBeatMarkers,
     TriggerTranscribe,
     ImportSubtitles,
     ExportSubtitles,

@@ -623,6 +623,12 @@ impl TrimApp {
                                 InspectorAction::AutoDuckAudio { track_id, clip_id } => {
                                     self.auto_duck_audio_clip(&track_id, &clip_id);
                                 }
+                                InspectorAction::TriggerBeatDetect { track_id, clip_id } => {
+                                    self.trigger_beat_detect_for_clip(&track_id, &clip_id);
+                                }
+                                InspectorAction::CutClipsAtBeatMarkers => {
+                                    self.cut_selected_clips_at_beat_markers();
+                                }
                                 InspectorAction::TriggerTranscribe => {
                                     self.open_transcribe_dialog_for_selected();
                                 }

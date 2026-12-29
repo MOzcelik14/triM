@@ -158,6 +158,7 @@ impl TrimApp {
                     | BackgroundTaskMsg::TranscribeDone { .. }
                     | BackgroundTaskMsg::BundleDone { .. }
                     | BackgroundTaskMsg::MotionTrackDone { .. }
+                    | BackgroundTaskMsg::BeatDetectDone { .. }
             );
             if is_cancellable_task {
                 self.bg_tasks.active_count = self.bg_tasks.active_count.saturating_sub(1);
@@ -188,6 +189,81 @@ impl TrimApp {
                 }
             }
             match msg {
+                BackgroundTaskMsg::BeatDetectDone {
+                    track_id,
+                    clip_id,
+                    result,
+                } => match result {
+                    Ok(beat_res) => {
+                        if beat_res.beat_times.is_empty() {
+                            self.set_status(
+                                "♪ Klipte belirgin ritim vuruşu algılanmadı.",
+                                "♪ No significant rhythmic beats detected in clip.",
+                            );
+                        } else if let Some(clip) = self
+                            .project
+                            .timeline
+                            .get_track_by_id(&track_id)
+                            .and_then(|t| t.get_clip_by_id(&clip_id))
+                            .cloned()
+                        {
+                            let mut cmds: Vec<Box<dyn trim_commands::Command>> = Vec::new();
+                            let existing = &self.project.timeline.markers;
+                            for &src_t in &beat_res.beat_times {
+                                let tl_t = clip.timeline_in + (src_t - clip.source_in) / clip.speed;
+                                if tl_t < clip.timeline_in + 0.02 || tl_t > clip.timeline_out - 0.02
+                                {
+                                    continue;
+                                }
+                                if existing.iter().any(|m| (m.time - tl_t).abs() < 0.08) {
+                                    continue;
+                                }
+                                let idx = cmds.len() + 1;
+                                let label = format!("Beat {idx}");
+                                let marker =
+                                    trim_core::marker::Marker::with_details(tl_t, label, "#38BDF8");
+                                cmds.push(Box::new(trim_commands::AddMarkerCommand::new(marker)));
+                            }
+                            let added = cmds.len();
+                            if added == 0 {
+                                self.set_status(
+                                    "♪ Klip sınırları içinde yeni beat marker bulunamadı.",
+                                    "♪ No new beat markers found within clip bounds.",
+                                );
+                            } else {
+                                let macro_cmd = Box::new(trim_commands::MacroCommand::new(
+                                    "Ritim İşaretçileri Ekle (Beat)",
+                                    cmds,
+                                ));
+                                if self
+                                    .undo_stack
+                                    .push(macro_cmd, &mut self.project.timeline)
+                                    .is_ok()
+                                {
+                                    self.project.mark_dirty();
+                                    let bpm_str = beat_res
+                                        .estimated_bpm
+                                        .map(|b| format!(" (~{b:.0} BPM)"))
+                                        .unwrap_or_default();
+                                    self.status_message = match self.lang() {
+                                        Language::Turkish => format!(
+                                            "♪ {added} ritim işaretçisi (Beat Marker) eklendi{bpm_str}."
+                                        ),
+                                        Language::English => {
+                                            format!("♪ Added {added} beat marker(s){bpm_str}.")
+                                        }
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.status_message = match self.lang() {
+                            Language::Turkish => format!("⚠ Ritim analizi başarısız: {err}"),
+                            Language::English => format!("⚠ Beat detection failed: {err}"),
+                        };
+                    }
+                },
                 BackgroundTaskMsg::SceneDetectDone {
                     track_id,
                     clip_id,
