@@ -752,6 +752,33 @@ pub(super) fn render_speed_card(
                 if ui.add(btn_silence).clicked() {
                     *action = Some(InspectorAction::TriggerSilenceDetect);
                 }
+
+                let btn_freeze = Button::new(
+                    RichText::new("❄  Kare Dondur (2 sn Freeze Frame)")
+                        .size(11.0)
+                        .strong()
+                        .color(Color32::from_rgb(0x7d, 0xd3, 0xfc)),
+                )
+                .fill(Color32::from_rgba_unmultiplied(0x38, 0xbd, 0xf8, 24))
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(0x38, 0xbd, 0xf8, 120),
+                ))
+                .rounding(Rounding::same(5.0))
+                .min_size(Vec2::new(ui.available_width(), 26.0));
+                if ui
+                    .add(btn_freeze)
+                    .on_hover_text(
+                        "Oynatma kafasındaki kareyi 2 saniyelik donmuş klip olarak araya ekler (Ctrl+Z ile geri alınabilir)",
+                    )
+                    .clicked()
+                {
+                    *action = Some(InspectorAction::FreezeFrameAtPlayhead {
+                        track_id: String::new(),
+                        clip_id: clip.id.clone(),
+                        hold_secs: 2.0,
+                    });
+                }
             }
         },
     );

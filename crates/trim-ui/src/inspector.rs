@@ -42,6 +42,11 @@ pub enum InspectorAction {
         clip_id: String,
     },
     CutClipsAtBeatMarkers,
+    FreezeFrameAtPlayhead {
+        track_id: String,
+        clip_id: String,
+        hold_secs: f64,
+    },
     TriggerTranscribe,
     ImportSubtitles,
     ExportSubtitles,

@@ -478,4 +478,216 @@ impl TrimApp {
             ),
         };
     }
+
+    /// Captures the frame under the playhead (clamped to the target clip) as a PNG in the app
+    /// data directory, registers it as an image asset in the media pool, and inserts a hold
+    /// clip on the same track while rippling subsequent clips forward as a single undoable step.
+    pub fn freeze_frame_at_playhead(&mut self, track_id: &str, clip_id: &str, hold_secs: f64) {
+        let hold = if hold_secs.is_finite() {
+            hold_secs.clamp(0.1, 60.0)
+        } else {
+            2.0
+        };
+
+        let Some(track) = self.project.timeline.get_track_by_id(track_id) else {
+            self.set_status("İz (track) bulunamadı", "Track not found");
+            return;
+        };
+        if track.locked {
+            self.set_status(
+                "Kilitli izde kare dondurulamaz",
+                "Cannot freeze a frame on a locked track",
+            );
+            return;
+        }
+        let Some(clip) = track.get_clip_by_id(clip_id).cloned() else {
+            self.set_status("Klip bulunamadı", "Clip not found");
+            return;
+        };
+        let mut to_shift: Vec<(String, f64)> = track
+            .clips
+            .iter()
+            .filter(|other| other.id != clip.id && other.timeline_in >= clip.timeline_out - 0.02)
+            .map(|other| (other.id.clone(), other.timeline_in))
+            .collect();
+        to_shift.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let Some(media) = self.project.get_media(&clip.media_id).cloned() else {
+            self.set_status(
+                "Klibe ait medya dosyası bulunamadı",
+                "Media item for clip not found",
+            );
+            return;
+        };
+        if media.media_type != trim_core::media::MediaType::Video {
+            self.set_status(
+                "Kare dondurma yalnızca video kliplerde kullanılabilir",
+                "Freeze frame is only available for video clips",
+            );
+            return;
+        }
+
+        let media_path = std::path::PathBuf::from(&media.file_path);
+        if !media_path.is_file() {
+            self.set_status(
+                "Kaynak video dosyası diskte bulunamadı",
+                "Source video file not found on disk",
+            );
+            return;
+        }
+
+        let t = self
+            .playback
+            .current_time
+            .clamp(clip.timeline_in, clip.timeline_out);
+        let src_t = clip.map_timeline_to_source(t);
+
+        let target_w = if media.width >= 16 {
+            media.width.min(1920)
+        } else {
+            1280
+        };
+        let target_h = if media.height >= 16 {
+            media.height.min(1080)
+        } else {
+            720
+        };
+
+        let Some(img) = trim_media::decode_frame_raw_sized(&media_path, src_t, target_w, target_h)
+        else {
+            self.set_status(
+                "Kare yakalanamadı (decode başarısız)",
+                "Failed to capture frame (decode error)",
+            );
+            return;
+        };
+
+        let (img_w, img_h) = img.dimensions();
+        let freeze_dir = trim_core::paths::data_dir().join("freeze_frames");
+        if let Err(err) = std::fs::create_dir_all(&freeze_dir) {
+            self.status_message = match self.lang() {
+                crate::i18n::Language::Turkish => {
+                    format!("Dondurulmuş kare klasörü oluşturulamadı: {err}")
+                }
+                crate::i18n::Language::English => {
+                    format!("Failed to create freeze frames directory: {err}")
+                }
+            };
+            return;
+        }
+
+        let out_path = freeze_dir.join(format!("freeze_{}.png", uuid::Uuid::new_v4()));
+        if let Err(err) = img.save(&out_path) {
+            self.status_message = match self.lang() {
+                crate::i18n::Language::Turkish => {
+                    format!("Dondurulmuş kare kaydedilemedi: {err}")
+                }
+                crate::i18n::Language::English => {
+                    format!("Failed to save freeze frame: {err}")
+                }
+            };
+            return;
+        }
+
+        let file_size_bytes = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        let freeze_name = format!("❄ {} ({:.1}s)", media.name, src_t);
+        let freeze_media_id = uuid::Uuid::new_v4().to_string();
+        let freeze_media = trim_core::media::MediaItem {
+            id: freeze_media_id.clone(),
+            file_path: out_path.to_string_lossy().into_owned(),
+            name: freeze_name.clone(),
+            media_type: trim_core::media::MediaType::Image,
+            duration: hold,
+            width: img_w,
+            height: img_h,
+            file_size_bytes,
+            bin_id: media.bin_id.clone(),
+            ..Default::default()
+        };
+        self.project.add_media(freeze_media);
+
+        let split_inside = t > clip.timeline_in + 0.05 && t < clip.timeline_out - 0.05;
+        let insert_at = if split_inside { t } else { clip.timeline_out };
+
+        let mut freeze_clip = clip.clone();
+        freeze_clip.id = uuid::Uuid::new_v4().to_string();
+        freeze_clip.media_id = freeze_media_id;
+        freeze_clip.name = freeze_name;
+        freeze_clip.timeline_in = insert_at;
+        freeze_clip.timeline_out = insert_at + hold;
+        freeze_clip.source_in = 0.0;
+        freeze_clip.source_out = Some(hold);
+        freeze_clip.speed = 1.0;
+        freeze_clip.reverse = false;
+        freeze_clip.fade_in = 0.0;
+        freeze_clip.fade_out = 0.0;
+        freeze_clip.transition_in = None;
+        freeze_clip.transition_out = None;
+        freeze_clip.linked_group_id = None;
+        freeze_clip.keyframes.clear();
+        freeze_clip.muted = true;
+        freeze_clip.volume = 0.0;
+
+        let mut cmds: Vec<Box<dyn trim_commands::Command>> = Vec::new();
+        for (other_id, old_in) in to_shift {
+            cmds.push(Box::new(trim_commands::MoveClipCommand::new(
+                track_id,
+                track_id,
+                other_id,
+                old_in,
+                old_in + hold,
+            )));
+        }
+
+        if split_inside {
+            let old_bounds = (
+                clip.timeline_in,
+                clip.timeline_out,
+                clip.source_in,
+                clip.effective_source_out(),
+            );
+            let new_bounds = (clip.timeline_in, t, clip.source_in, src_t);
+            cmds.push(Box::new(trim_commands::TrimClipCommand::new(
+                track_id, clip_id, old_bounds, new_bounds,
+            )));
+            cmds.push(Box::new(AddClipCommand::new(track_id, freeze_clip)));
+
+            let mut right_clip = clip.clone();
+            right_clip.id = uuid::Uuid::new_v4().to_string();
+            right_clip.timeline_in = t + hold;
+            right_clip.timeline_out = clip.timeline_out + hold;
+            right_clip.source_in = src_t;
+            right_clip.source_out = clip.source_out;
+            right_clip.fade_in = 0.0;
+            right_clip.transition_in = None;
+            right_clip.linked_group_id = None;
+            cmds.push(Box::new(AddClipCommand::new(track_id, right_clip)));
+        } else {
+            cmds.push(Box::new(AddClipCommand::new(track_id, freeze_clip)));
+        }
+
+        let macro_cmd = Box::new(trim_commands::MacroCommand::new(
+            "Kare Dondur (Freeze Frame)",
+            cmds,
+        ));
+        if let Err(err) = self.undo_stack.push(macro_cmd, &mut self.project.timeline) {
+            self.status_message = match self.lang() {
+                crate::i18n::Language::Turkish => format!("Kare dondurulamadı: {err}"),
+                crate::i18n::Language::English => format!("Freeze frame failed: {err}"),
+            };
+            return;
+        }
+
+        self.media.video_engine.clear_cache();
+        self.monitor.last_rendered_monitor_frame = None;
+        self.monitor.scopes_panel.mark_dirty();
+        self.project.mark_dirty();
+        self.status_message = match self.lang() {
+            crate::i18n::Language::Turkish => {
+                format!("❄ Kare donduruldu ({hold:.1} sn @ {t:.2}s)")
+            }
+            crate::i18n::Language::English => {
+                format!("❄ Frame frozen ({hold:.1}s @ {t:.2}s)")
+            }
+        };
+    }
 }

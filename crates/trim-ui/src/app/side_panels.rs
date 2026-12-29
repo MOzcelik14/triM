@@ -629,6 +629,29 @@ impl TrimApp {
                                 InspectorAction::CutClipsAtBeatMarkers => {
                                     self.cut_selected_clips_at_beat_markers();
                                 }
+                                InspectorAction::FreezeFrameAtPlayhead {
+                                    track_id,
+                                    clip_id,
+                                    hold_secs,
+                                } => {
+                                    let resolved_track = if track_id.is_empty() {
+                                        self.canvas_state
+                                            .selected_clip_pairs
+                                            .iter()
+                                            .find(|(_, c)| c == &clip_id)
+                                            .map(|(t, _)| t.clone())
+                                            .unwrap_or_default()
+                                    } else {
+                                        track_id
+                                    };
+                                    if !resolved_track.is_empty() {
+                                        self.freeze_frame_at_playhead(
+                                            &resolved_track,
+                                            &clip_id,
+                                            hold_secs,
+                                        );
+                                    }
+                                }
                                 InspectorAction::TriggerTranscribe => {
                                     self.open_transcribe_dialog_for_selected();
                                 }

@@ -44,9 +44,9 @@ pub use transcribe::{
     extract_audio_for_whisper, find_whisper_executable, run_whisper_transcription,
 };
 pub use video::{
-    calculate_preview_size, decode_frame_raw, generate_title_image, parse_cube_lut_file,
-    parse_cube_lut_str, AsyncFrameDecoder, CompositorLayer, CubeLut3D, PlaybackStreamer,
-    VideoEngine, VideoFrameDecoder, Yuv420pPlanes,
+    calculate_preview_size, decode_frame_raw, decode_frame_raw_sized, generate_title_image,
+    parse_cube_lut_file, parse_cube_lut_str, AsyncFrameDecoder, CompositorLayer, CubeLut3D,
+    PlaybackStreamer, VideoEngine, VideoFrameDecoder, Yuv420pPlanes,
 };
 pub use voiceover::VoiceoverRecorder;
 pub use waveform::WaveformGenerator;
