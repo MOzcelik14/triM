@@ -2,6 +2,13 @@
 
 All notable changes to **triM.** are documented in this file.
 
+## [2027.1.0] - 2027-01-01
+
+### New Year Maintenance & Security Audit Refresh
+- **Dependencies**: Updated 31 compatible lockfile packages (`anyhow 1.0.106`, `bitflags 2.13.4`, `bitstream-io 4.11.0`, `cc 1.16.0`, `flate2 1.2.0`, `jiff 1.2.0`, `proc-macro2 1.0.113`, `pxfm 0.2.5`, `serde_json 1.0.158`, `smallvec 1.16.8`, `syn 3.0.15`, `thiserror 2.0.30`, `tokio 1.55.1`, `uuid 1.30.1`, `webbrowser 1.2.9`, etc.) while keeping `prisM-Engine` pinned to `v2026.12.0`.
+- **Security Policy (`deny.toml`)**: Documented/ignored transitive advisories for pinned `zbus 4.4.0` / `zvariant 4.2.0` (`RUSTSEC-2026-0740`, `RUSTSEC-2026-0741`, `RUSTSEC-2026-0752`) via `accesskit_unix 0.12.3` (`eframe 0.29.1`, no patched `4.x` releases).
+- **Verification**: Passed `cargo deny check`, `cargo fmt --all --check`, `scripts/check-boundaries`, workspace Clippy (including strict panic-free lints), and `cargo test --workspace --locked`.
+
 ## [2026.12.4] - 2026-12-29
 
 ### New Features & Security Maintenance
