@@ -10,10 +10,13 @@ ignore = [
     # only parses local D-Bus AT-SPI2 introspection XML, not untrusted external XML.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
-    # zbus 4.4.0 pinned by accesskit_unix 0.12.3 (via eframe 0.29.1 -> egui-winit -> accesskit_winit);
-    # no patched zbus 4.x release exists, and triM only uses it for local user-session AT-SPI2
-    # accessibility rather than a privileged system D-Bus service.
+    # zbus 4.4.0 / zvariant 4.2.0 pinned by accesskit_unix 0.12.3 (via eframe 0.29.1 -> egui-winit
+    # -> accesskit_winit); no patched 4.x releases exist (fixes are in zbus 5/6 and zvariant >= 5.15.2),
+    # and triM only uses them for local user-session AT-SPI2 accessibility rather than a privileged
+    # system D-Bus service.
     "RUSTSEC-2026-0724",
+    "RUSTSEC-2026-0740",
+    "RUSTSEC-2026-0741",
 ]
 
 [licenses]
