@@ -4049,7 +4049,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trim-app"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "eframe",
  "egui",
@@ -4063,7 +4063,7 @@ dependencies = [
 
 [[package]]
 name = "trim-commands"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "log",
  "tempfile",
@@ -4074,7 +4074,7 @@ dependencies = [
 
 [[package]]
 name = "trim-core"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "proptest",
  "serde",
@@ -4086,7 +4086,7 @@ dependencies = [
 
 [[package]]
 name = "trim-export"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "image",
  "log",
@@ -4106,7 +4106,7 @@ dependencies = [
 
 [[package]]
 name = "trim-media"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "image",
  "log",
@@ -4126,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "trim-project"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "log",
  "serde",
@@ -4138,7 +4138,7 @@ dependencies = [
 
 [[package]]
 name = "trim-render"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "eframe",
  "egui",
@@ -4150,7 +4150,7 @@ dependencies = [
 
 [[package]]
 name = "trim-timeline"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "tempfile",
  "trim-commands",
@@ -4159,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "trim-ui"
-version = "2027.1.0"
+version = "2027.1.1"
 dependencies = [
  "eframe",
  "egui",

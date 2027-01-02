@@ -2,6 +2,13 @@
 
 All notable changes to **triM.** are documented in this file.
 
+## [2027.1.1] - 2027-01-02
+
+### New Features
+- **Export Pause / Resume (`SIGSTOP`/`SIGCONT`)**: Added `ExportRunner::{pause, resume, is_paused}` sending OS signals to active FFmpeg export PIDs on Unix (safely sending `SIGCONT` before `kill` when cancelling a paused job), wired into `RenderQueue` and `render_queue_dialog`.
+- **In-App `whisper.cpp` Model Downloader**: Added `WHISPER_MODELS` (`tiny`, `base`, `small`, `medium`), `whisper_models_dir()`, `resolve_whisper_model_path()`, and atomic `.part` downloading via `curl` in `trim-media::transcribe`, integrated with `transcribe_dialog` background tasks.
+- **Expanded Clip FX Catalog**: Added `glitch_amount`, `vhs_amount`, `lens_distortion`, and `motion_blur_amount` with full parity across `trim-core`, `trim-render` GLSL shaders, `trim-export` FFmpeg filtergraph (`rgbashift`, `noise`, `eq`, `lenscorrection`, `tmix`), and Inspector controls.
+
 ## [2027.1.0] - 2027-01-01
 
 ### New Year Maintenance & Security Audit Refresh
