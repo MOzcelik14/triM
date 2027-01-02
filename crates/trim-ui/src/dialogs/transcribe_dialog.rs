@@ -10,6 +10,9 @@ pub enum TranscribeDialogAction {
         model_name: String,
         language: String,
     },
+    DownloadModel {
+        model_name: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -21,6 +24,7 @@ pub struct TranscribeDialog {
     pub model_name: String,
     pub whisper_bin: Option<PathBuf>,
     pub is_transcribing: bool,
+    pub is_downloading_model: bool,
     pub status_message: String,
 }
 
@@ -34,6 +38,7 @@ impl Default for TranscribeDialog {
             model_name: "base".to_string(),
             whisper_bin: trim_media::find_whisper_executable(),
             is_transcribing: false,
+            is_downloading_model: false,
             status_message: "Seçili klibi yerel yapay zeka ile deşifre edip altyazı oluşturun."
                 .to_string(),
         }
@@ -132,16 +137,50 @@ impl TranscribeDialog {
                         egui::ComboBox::from_id_salt("whisper_model_combo")
                             .selected_text(match self.model_name.as_str() {
                                 "tiny" => "Tiny (~75 MB - En Hızlı)",
-                                "small" => "Small (~460 MB - Dengeli)",
+                                "small" => "Small (~466 MB - Dengeli)",
                                 "medium" => "Medium (~1.5 GB - Yüksek Kalite)",
-                                _ => "Base (~140 MB - Önerilen)",
+                                _ => "Base (~142 MB - Önerilen)",
                             })
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut self.model_name, "tiny".to_string(), "Tiny (~75 MB - En Hızlı)");
-                                ui.selectable_value(&mut self.model_name, "base".to_string(), "Base (~140 MB - Önerilen)");
-                                ui.selectable_value(&mut self.model_name, "small".to_string(), "Small (~460 MB - Dengeli)");
+                                ui.selectable_value(&mut self.model_name, "base".to_string(), "Base (~142 MB - Önerilen)");
+                                ui.selectable_value(&mut self.model_name, "small".to_string(), "Small (~466 MB - Dengeli)");
                                 ui.selectable_value(&mut self.model_name, "medium".to_string(), "Medium (~1.5 GB - Yüksek Kalite)");
                             });
+                        ui.end_row();
+
+                        let local_model = trim_media::resolve_whisper_model_path(&self.model_name);
+                        ui.label("Yerel Model:");
+                        ui.horizontal(|ui| {
+                            if local_model.is_some() {
+                                ui.label(
+                                    RichText::new("✓ İndirildi")
+                                        .size(11.0)
+                                        .color(Color32::from_rgb(0x4c, 0xc9, 0x7b)),
+                                );
+                            } else if self.is_downloading_model {
+                                ui.label(
+                                    RichText::new("↺ İndiriliyor...")
+                                        .size(11.0)
+                                        .color(Color32::from_rgb(0x60, 0xa5, 0xfa)),
+                                );
+                            } else if ui
+                                .button("⬇ Modeli İndir (whisper.cpp)")
+                                .on_hover_text(
+                                    "Resmi ggerganov/whisper.cpp GGML model dosyasını uygulama veri klasörüne indirir.",
+                                )
+                                .clicked()
+                            {
+                                self.is_downloading_model = true;
+                                self.status_message = format!(
+                                    "{} modeli indiriliyor (arka planda)...",
+                                    self.model_name
+                                );
+                                action = Some(TranscribeDialogAction::DownloadModel {
+                                    model_name: self.model_name.clone(),
+                                });
+                            }
+                        });
                         ui.end_row();
                     });
                 });
@@ -153,7 +192,8 @@ impl TranscribeDialog {
 
                 // Action buttons
                 ui.horizontal(|ui| {
-                    let can_run = !self.is_transcribing && !self.media_path.is_empty();
+                    let can_run =
+                        !self.is_transcribing && !self.is_downloading_model && !self.media_path.is_empty();
                     let start_btn = Button::new(
                         RichText::new(if self.is_transcribing { "↺ Deşifre Ediliyor..." } else { "◈ Deşifre Et ve Altyazı Ekle" })
                             .color(Color32::WHITE)

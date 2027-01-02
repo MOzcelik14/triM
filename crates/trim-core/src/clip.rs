@@ -799,6 +799,14 @@ pub struct Clip {
     #[serde(default)]
     pub chromatic_aberration: f32,
     #[serde(default)]
+    pub glitch_amount: f32,
+    #[serde(default)]
+    pub vhs_amount: f32,
+    #[serde(default)]
+    pub lens_distortion: f32,
+    #[serde(default)]
+    pub motion_blur_amount: f32,
+    #[serde(default)]
     pub parametric_eq: Option<ParametricEqConfig>,
     #[serde(default)]
     pub compressor: Option<AudioCompressorConfig>,
@@ -897,6 +905,10 @@ impl Default for Clip {
             halation: 0.0,
             bloom: 0.0,
             chromatic_aberration: 0.0,
+            glitch_amount: 0.0,
+            vhs_amount: 0.0,
+            lens_distortion: 0.0,
+            motion_blur_amount: 0.0,
             parametric_eq: None,
             compressor: None,
             pan: 0.0,
@@ -981,6 +993,10 @@ impl Clip {
             || self.halation > 1e-4
             || self.bloom > 1e-4
             || self.chromatic_aberration > 1e-4
+            || self.glitch_amount > 1e-4
+            || self.vhs_amount > 1e-4
+            || self.lens_distortion.abs() > 1e-4
+            || self.motion_blur_amount > 1e-4
     }
 
     /// Returns true if the clip uses color pipeline stages (Camera Log profile, Film Stock Emulation,
@@ -1133,6 +1149,10 @@ impl Clip {
         self.halation = 0.0;
         self.bloom = 0.0;
         self.chromatic_aberration = 0.0;
+        self.glitch_amount = 0.0;
+        self.vhs_amount = 0.0;
+        self.lens_distortion = 0.0;
+        self.motion_blur_amount = 0.0;
     }
     pub fn is_nested_sequence(&self) -> bool {
         self.nested_sequence_id.is_some()

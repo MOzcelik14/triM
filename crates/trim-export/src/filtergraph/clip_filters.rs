@@ -97,6 +97,27 @@ impl TimelineExporter {
             let shift = ((clip.chromatic_aberration * 8.0).round() as i32).clamp(1, 16);
             f.push(format!("rgbashift=rh={shift}:bh=-{shift}"));
         }
+        if clip.glitch_amount > 1e-4 {
+            let shift = ((clip.glitch_amount * 14.0).round() as i32).clamp(2, 24);
+            let noise_s = ((clip.glitch_amount * 18.0).round() as i32).clamp(2, 30);
+            f.push(format!("rgbashift=rh={shift}:bh=-{shift}"));
+            f.push(format!("noise=alls={noise_s}:allf=t"));
+        }
+        if clip.vhs_amount > 1e-4 {
+            let shift = ((clip.vhs_amount * 6.0).round() as i32).clamp(1, 10);
+            let noise_s = ((clip.vhs_amount * 14.0).round() as i32).clamp(2, 24);
+            f.push(format!("rgbashift=rh={shift}:bh=-{shift}"));
+            f.push(format!("noise=alls={noise_s}:allf=t+u"));
+            f.push("eq=saturation=0.88:contrast=1.06".to_string());
+        }
+        if clip.lens_distortion.abs() > 1e-4 {
+            let k1 = (clip.lens_distortion * 0.45).clamp(-0.5, 0.5);
+            f.push(format!("lenscorrection=k1={k1:.3}:k2=0"));
+        }
+        if clip.motion_blur_amount > 1e-4 {
+            let frames = (2.0 + clip.motion_blur_amount * 4.0).round() as i32;
+            f.push(format!("tmix=frames={}", frames.clamp(2, 5)));
+        }
         if clip.halation > 1e-4 {
             let rh = (clip.halation * 0.24).clamp(0.02, 0.35);
             f.push(format!(

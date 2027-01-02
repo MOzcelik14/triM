@@ -119,6 +119,10 @@ pub(super) fn render_color_card(
                 clip.halation = 0.0;
                 clip.bloom = 0.0;
                 clip.chromatic_aberration = 0.0;
+                clip.glitch_amount = 0.0;
+                clip.vhs_amount = 0.0;
+                clip.lens_distortion = 0.0;
+                clip.motion_blur_amount = 0.0;
                 let new_state = ClipColorGradingState::from_clip(clip);
                 *action = Some(InspectorAction::SetColorGrading {
                     track_id: track_id.to_string(),

@@ -1309,6 +1309,15 @@ impl GpuCompositor {
                 if let Some(loc) = u_loc("u_chromatic_aberration") {
                     gl.uniform_1_f32(Some(&loc), u.chromatic_aberration);
                 }
+                if let Some(loc) = u_loc("u_vhs_amount") {
+                    gl.uniform_1_f32(Some(&loc), u.vhs_amount);
+                }
+                if let Some(loc) = u_loc("u_lens_distortion") {
+                    gl.uniform_1_f32(Some(&loc), u.lens_distortion);
+                }
+                if let Some(loc) = u_loc("u_motion_blur") {
+                    gl.uniform_1_f32(Some(&loc), u.motion_blur);
+                }
                 if let Some(loc) = u_loc("u_film_format") {
                     gl.uniform_1_i32(Some(&loc), u.film_format);
                 }

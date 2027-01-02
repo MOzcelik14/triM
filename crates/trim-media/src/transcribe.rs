@@ -8,6 +8,120 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use trim_core::subtitles::{parse_srt, SubtitleEntry};
 
+/// Metadata for a downloadable `whisper.cpp` GGML model file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhisperModelSpec {
+    pub id: &'static str,
+    pub filename: &'static str,
+    pub label: &'static str,
+    pub approx_mb: u32,
+    pub url: &'static str,
+}
+
+/// Official `ggerganov/whisper.cpp` GGML models supported by the in-app downloader.
+pub const WHISPER_MODELS: &[WhisperModelSpec] = &[
+    WhisperModelSpec {
+        id: "tiny",
+        filename: "ggml-tiny.bin",
+        label: "Tiny (~75 MB - En Hızlı)",
+        approx_mb: 75,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+    },
+    WhisperModelSpec {
+        id: "base",
+        filename: "ggml-base.bin",
+        label: "Base (~142 MB - Önerilen)",
+        approx_mb: 142,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+    },
+    WhisperModelSpec {
+        id: "small",
+        filename: "ggml-small.bin",
+        label: "Small (~466 MB - Dengeli)",
+        approx_mb: 466,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+    },
+    WhisperModelSpec {
+        id: "medium",
+        filename: "ggml-medium.bin",
+        label: "Medium (~1.5 GB - Yüksek Kalite)",
+        approx_mb: 1533,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+    },
+];
+
+/// Returns the persistent local directory where downloaded `whisper.cpp` models are stored.
+pub fn whisper_models_dir() -> PathBuf {
+    trim_core::paths::data_dir().join("whisper_models")
+}
+
+/// Looks up a model specification by its short ID (`tiny`, `base`, `small`, `medium`).
+pub fn whisper_model_spec(model_name: &str) -> Option<&'static WhisperModelSpec> {
+    WHISPER_MODELS.iter().find(|m| m.id == model_name)
+}
+
+/// Returns the local path to a downloaded model if it exists and looks non-empty.
+pub fn resolve_whisper_model_path(model_name: &str) -> Option<PathBuf> {
+    let spec = whisper_model_spec(model_name)?;
+    let path = whisper_models_dir().join(spec.filename);
+    let len = std::fs::metadata(&path).ok()?.len();
+    if len >= 1024 * 1024 {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// Downloads a `whisper.cpp` GGML model into [`whisper_models_dir`] atomically via `curl`.
+pub fn download_whisper_model(model_name: &str) -> Result<PathBuf, String> {
+    let spec = whisper_model_spec(model_name)
+        .ok_or_else(|| format!("Bilinmeyen Whisper modeli: {model_name}"))?;
+    let dir = whisper_models_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Whisper model klasörü oluşturulamadı: {e}"))?;
+
+    let final_path = dir.join(spec.filename);
+    if resolve_whisper_model_path(model_name).is_some() {
+        return Ok(final_path);
+    }
+
+    let part_path = dir.join(format!("{}.part", spec.filename));
+    let mut cmd = Command::new("curl");
+    crate::ffmpeg::apply_no_window(&mut cmd);
+    cmd.args(["-fSL", "--retry", "2", "--max-time", "600", "-o"])
+        .arg(&part_path)
+        .arg(spec.url);
+
+    let output = crate::ffmpeg::run_command_bounded(
+        &mut cmd,
+        1024 * 1024,
+        std::time::Duration::from_secs(620),
+    )
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&part_path);
+        format!("Model indirilemedi (curl bulunamadı veya başarısız): {e}")
+    })?;
+
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&part_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Model indirme hatası: {}", stderr.trim()));
+    }
+
+    let size = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    if size < 1024 * 1024 {
+        let _ = std::fs::remove_file(&part_path);
+        return Err("İndirilen model dosyası eksik veya bozuk görünüyor".to_string());
+    }
+
+    std::fs::rename(&part_path, &final_path).map_err(|e| {
+        let _ = std::fs::remove_file(&part_path);
+        format!("Model dosyası kaydedilemedi: {e}")
+    })?;
+
+    Ok(final_path)
+}
+
 /// Detects available local Whisper executables on the system or next to `trim`.
 pub fn find_whisper_executable() -> Option<PathBuf> {
     // 1. Check directory next to the running trim executable
@@ -212,5 +326,14 @@ Yerel whisper ile yapay zeka altyazıları hazır.
             entries[1].text,
             "Yerel whisper ile yapay zeka altyazıları hazır."
         );
+    }
+
+    #[test]
+    fn test_whisper_model_specs_and_unknown_rejection() {
+        assert!(whisper_model_spec("base").is_some());
+        assert!(whisper_model_spec("tiny").is_some());
+        assert!(whisper_model_spec("nonexistent_model").is_none());
+        let err = download_whisper_model("nonexistent_model").unwrap_err();
+        assert!(err.contains("Bilinmeyen Whisper modeli"));
     }
 }

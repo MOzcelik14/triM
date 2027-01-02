@@ -70,6 +70,9 @@ uniform float u_film_grain;
 uniform float u_halation;
 uniform float u_bloom;
 uniform float u_chromatic_aberration;
+uniform float u_vhs_amount;
+uniform float u_lens_distortion;
+uniform float u_motion_blur;
 uniform int u_film_format;
 uniform float u_highlight_rolloff;
 uniform float u_diffusion;
@@ -256,10 +259,43 @@ void main() {
         }
         local_uv = uv;
 
+        if (abs(u_lens_distortion) > 0.001) {
+            vec2 centered = uv - vec2(0.5);
+            float r2 = dot(centered, centered);
+            float k = u_lens_distortion * 0.45;
+            uv = vec2(0.5) + centered * (1.0 + k * r2);
+            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+                discard;
+            }
+        }
+
+        if (u_vhs_amount > 0.001) {
+            float wobble = sin(uv.y * 120.0 + u_time_seed * 24.0) * 0.0025 * u_vhs_amount;
+            uv.x = clamp(uv.x + wobble, 0.0, 1.0);
+        }
+
         vec2 texel_step = vec2(1.0) / max(u_clip_size, vec2(1.0));
         vec4 texel = sample_frame(uv);
         rgb = texel.rgb;
         a = texel.a * u_opacity;
+
+        if (u_motion_blur > 0.001) {
+            float mb_step = u_motion_blur * 0.012;
+            vec3 mb_acc = rgb * 0.30;
+            mb_acc += sample_frame(clamp(uv + vec2(mb_step * 0.5, 0.0), 0.0, 1.0)).rgb * 0.20;
+            mb_acc += sample_frame(clamp(uv - vec2(mb_step * 0.5, 0.0), 0.0, 1.0)).rgb * 0.20;
+            mb_acc += sample_frame(clamp(uv + vec2(mb_step, 0.0), 0.0, 1.0)).rgb * 0.15;
+            mb_acc += sample_frame(clamp(uv - vec2(mb_step, 0.0), 0.0, 1.0)).rgb * 0.15;
+            rgb = mb_acc;
+        }
+
+        if (u_vhs_amount > 0.001) {
+            float chroma_off = u_vhs_amount * 0.006;
+            float vr = sample_frame(clamp(uv + vec2(chroma_off, 0.0), 0.0, 1.0)).r;
+            float vb = sample_frame(clamp(uv - vec2(chroma_off, 0.0), 0.0, 1.0)).b;
+            float scanline = 1.0 - (u_vhs_amount * 0.18) * (0.5 + 0.5 * sin(uv.y * u_clip_size.y * 3.14159));
+            rgb = mix(rgb, vec3(vr, rgb.g, vb) * scanline, clamp(u_vhs_amount, 0.0, 1.0));
+        }
 
         if (u_chromatic_aberration > 0.001) {
             vec2 ca_vec = (uv - vec2(0.5)) * (u_chromatic_aberration * 0.025);

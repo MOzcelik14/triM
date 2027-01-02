@@ -45,7 +45,9 @@ pub use silence_detect::{
 pub use soundscape::{synthesize_soundscape_wav, SoundscapePreset};
 pub use thumbnail::ThumbnailGenerator;
 pub use transcribe::{
-    extract_audio_for_whisper, find_whisper_executable, run_whisper_transcription,
+    download_whisper_model, extract_audio_for_whisper, find_whisper_executable,
+    resolve_whisper_model_path, run_whisper_transcription, whisper_model_spec, whisper_models_dir,
+    WhisperModelSpec, WHISPER_MODELS,
 };
 pub use video::{
     calculate_preview_size, decode_frame_raw, decode_frame_raw_sized, generate_title_image,

@@ -644,5 +644,61 @@ pub(super) fn render_curves_and_film_section(
                             *action = Some(InspectorAction::ClipModified);
                         }
                     });
+                    prop_row(ui, "Dijital Glitch", |ui| {
+                        if ui
+                            .add(
+                                Slider::new(&mut clip.glitch_amount, 0.0..=1.0)
+                                    .show_value(true)
+                                    .trailing_fill(true)
+                                    .fixed_decimals(2),
+                            )
+                            .on_hover_text("RGB kanal kayması ve dijital bozulma efekti")
+                            .changed()
+                        {
+                            *action = Some(InspectorAction::ClipModified);
+                        }
+                    });
+                    prop_row(ui, "VHS / Retro", |ui| {
+                        if ui
+                            .add(
+                                Slider::new(&mut clip.vhs_amount, 0.0..=1.0)
+                                    .show_value(true)
+                                    .trailing_fill(true)
+                                    .fixed_decimals(2),
+                            )
+                            .on_hover_text("Analog VHS tarama çizgileri, tracking titremesi ve renk taşması")
+                            .changed()
+                        {
+                            *action = Some(InspectorAction::ClipModified);
+                        }
+                    });
+                    prop_row(ui, "Lens Bükülmesi", |ui| {
+                        if ui
+                            .add(
+                                Slider::new(&mut clip.lens_distortion, -1.0..=1.0)
+                                    .show_value(true)
+                                    .trailing_fill(true)
+                                    .fixed_decimals(2),
+                            )
+                            .on_hover_text("Optik lens bozulması (fıçı / yastık distortion)")
+                            .changed()
+                        {
+                            *action = Some(InspectorAction::ClipModified);
+                        }
+                    });
+                    prop_row(ui, "Hareket Bulanıklığı", |ui| {
+                        if ui
+                            .add(
+                                Slider::new(&mut clip.motion_blur_amount, 0.0..=1.0)
+                                    .show_value(true)
+                                    .trailing_fill(true)
+                                    .fixed_decimals(2),
+                            )
+                            .on_hover_text("Yönlü hareket bulanıklığı (Motion Blur)")
+                            .changed()
+                        {
+                            *action = Some(InspectorAction::ClipModified);
+                        }
+                    });
                 });
 }

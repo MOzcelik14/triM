@@ -127,17 +127,22 @@ impl RenderQueue {
         });
     }
 
-    /// Starts or resumes sequential queue processing.
+    /// Starts or resumes sequential queue processing and unpauses the active job (`SIGCONT` on Unix).
     pub fn start(&mut self) {
         self.is_active = true;
-        if self.current_job_id.is_none() {
+        if let Some(ref runner) = self.active_runner {
+            runner.resume();
+        } else if self.current_job_id.is_none() {
             self.start_next_job();
         }
     }
 
-    /// Pauses the queue. Does not kill the active job, but prevents next jobs from starting.
+    /// Pauses the queue and suspends the active job (`SIGSTOP` on Unix).
     pub fn pause(&mut self) {
         self.is_active = false;
+        if let Some(ref runner) = self.active_runner {
+            runner.pause();
+        }
     }
 
     /// Cancels currently rendering job.

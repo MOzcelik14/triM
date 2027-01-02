@@ -771,6 +771,18 @@ impl TrimApp {
         // -------------------------------------------------------------
         if let Some(act) = self.dialogs.transcribe_dialog.ui(ctx) {
             match act {
+                TranscribeDialogAction::DownloadModel { model_name } => {
+                    self.dialogs.transcribe_dialog.is_downloading_model = true;
+                    self.bg_tasks.active_count = self.bg_tasks.active_count.saturating_add(1);
+                    let tx = self.bg_tasks.tx.clone();
+                    std::thread::spawn(move || {
+                        let result = trim_media::download_whisper_model(&model_name);
+                        let _ = tx.send(BackgroundTaskMsg::WhisperModelDownloadDone {
+                            model_name,
+                            result,
+                        });
+                    });
+                }
                 TranscribeDialogAction::StartTranscribe {
                     media_path,
                     model_name,
@@ -785,6 +797,9 @@ impl TrimApp {
                         self.bg_tasks
                             .cancel_flag
                             .store(false, std::sync::atomic::Ordering::Release);
+                        let resolved_model = trim_media::resolve_whisper_model_path(&model_name)
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or(model_name);
                         let tx = self.bg_tasks.tx.clone();
                         std::thread::spawn(move || {
                             let temp_wav = std::env::temp_dir()
@@ -795,7 +810,7 @@ impl TrimApp {
                                     Ok(()) => trim_media::run_whisper_transcription(
                                         &whisper_bin,
                                         &temp_wav,
-                                        &model_name,
+                                        &resolved_model,
                                         Some(&language),
                                     )
                                     .map_err(|e| format!("Deşifre hatası: {}", e)),

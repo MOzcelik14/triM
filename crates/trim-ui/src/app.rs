@@ -269,6 +269,10 @@ pub enum BackgroundTaskMsg {
         clip_id: String,
         result: Result<Vec<trim_media::ReframeKeyframe>, String>,
     },
+    WhisperModelDownloadDone {
+        model_name: String,
+        result: Result<std::path::PathBuf, String>,
+    },
     MediaAnalyzed {
         bin_id: Option<String>,
         result: Result<trim_core::MediaItem, String>,

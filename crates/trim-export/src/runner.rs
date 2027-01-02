@@ -68,7 +68,9 @@ pub enum ExportMessage {
 
 pub struct ExportRunner {
     pub is_cancelled: Arc<AtomicBool>,
+    pub is_paused: Arc<AtomicBool>,
     active_job_cancel: std::sync::Mutex<Arc<AtomicBool>>,
+    active_pid: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Drop for ExportRunner {
@@ -81,8 +83,33 @@ impl Default for ExportRunner {
     fn default() -> Self {
         Self {
             is_cancelled: Arc::new(AtomicBool::new(false)),
+            is_paused: Arc::new(AtomicBool::new(false)),
             active_job_cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))),
+            active_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         }
+    }
+}
+
+#[cfg(unix)]
+fn send_signal_to_pid(pid: u32, signal: &str) {
+    if pid == 0 {
+        return;
+    }
+    let _ = std::process::Command::new("kill")
+        .args([signal, &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+fn send_signal_to_pid(_pid: u32, _signal: &str) {}
+
+struct ActivePidGuard(Arc<std::sync::atomic::AtomicU32>);
+
+impl Drop for ActivePidGuard {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
     }
 }
 
@@ -92,10 +119,34 @@ impl ExportRunner {
     }
 
     pub fn cancel(&self) {
+        if self.is_paused.swap(false, Ordering::SeqCst) {
+            let pid = self.active_pid.load(Ordering::Acquire);
+            send_signal_to_pid(pid, "-CONT");
+        }
         self.is_cancelled.store(true, Ordering::SeqCst);
         if let Ok(guard) = self.active_job_cancel.lock() {
             guard.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Suspends the active FFmpeg export process (`SIGSTOP` on Unix).
+    pub fn pause(&self) {
+        if !self.is_paused.swap(true, Ordering::SeqCst) {
+            let pid = self.active_pid.load(Ordering::Acquire);
+            send_signal_to_pid(pid, "-STOP");
+        }
+    }
+
+    /// Resumes a suspended FFmpeg export process (`SIGCONT` on Unix).
+    pub fn resume(&self) {
+        if self.is_paused.swap(false, Ordering::SeqCst) {
+            let pid = self.active_pid.load(Ordering::Acquire);
+            send_signal_to_pid(pid, "-CONT");
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.is_paused.load(Ordering::Acquire)
     }
 
     pub fn start_export(
@@ -107,7 +158,10 @@ impl ExportRunner {
         tx: Sender<ExportMessage>,
     ) {
         self.is_cancelled.store(false, Ordering::SeqCst);
+        self.is_paused.store(false, Ordering::SeqCst);
         let job_cancel = Arc::new(AtomicBool::new(false));
+        let active_pid = Arc::clone(&self.active_pid);
+        let is_paused = Arc::clone(&self.is_paused);
         if let Ok(mut guard) = self.active_job_cancel.lock() {
             guard.store(true, Ordering::SeqCst);
             *guard = Arc::clone(&job_cancel);
@@ -195,6 +249,13 @@ impl ExportRunner {
                     return;
                 }
             };
+            let _pid_guard = ActivePidGuard(Arc::clone(&active_pid));
+            if let Some(pid) = child.id() {
+                active_pid.store(pid, Ordering::Release);
+                if is_paused.load(Ordering::Acquire) {
+                    send_signal_to_pid(pid, "-STOP");
+                }
+            }
 
             // Concurrently drain stderr to EOF in a 64 KiB ring buffer so FFmpeg never hits SIGPIPE
             // and the final error diagnostics are always preserved.

@@ -78,7 +78,7 @@ impl RenderQueueDialog {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if queue.is_active {
                             let btn_pause = Button::new(
-                                RichText::new("⏸ Kuyruğu Duraklat")
+                                RichText::new("⏸ Duraklat")
                                     .size(11.5)
                                     .color(Color32::WHITE),
                             )
@@ -86,12 +86,18 @@ impl RenderQueueDialog {
                             .stroke(Stroke::new(1.0_f32, CARD_BORDER))
                             .rounding(Rounding::same(6.0));
 
-                            if ui.add(btn_pause).clicked() {
+                            if ui
+                                .add(btn_pause)
+                                .on_hover_text(
+                                    "Aktif dışa aktarım sürecini dondurur (Unix: SIGSTOP) ve sonraki işleri bekletir.",
+                                )
+                                .clicked()
+                            {
                                 queue.pause();
                             }
                         } else {
                             let btn_start = Button::new(
-                                RichText::new("▶ Kuyruğu Başlat")
+                                RichText::new("▶ Devam Et")
                                     .size(11.5)
                                     .color(Color32::WHITE)
                                     .strong(),
@@ -99,7 +105,13 @@ impl RenderQueueDialog {
                             .fill(ACCENT_GREEN)
                             .rounding(Rounding::same(6.0));
 
-                            if ui.add(btn_start).clicked() {
+                            if ui
+                                .add(btn_start)
+                                .on_hover_text(
+                                    "Duraklatılan dışa aktarım sürecini devam ettirir (Unix: SIGCONT) ve kuyruğu sürdürür.",
+                                )
+                                .clicked()
+                            {
                                 queue.start();
                             }
                         }

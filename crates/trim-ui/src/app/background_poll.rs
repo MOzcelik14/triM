@@ -160,6 +160,7 @@ impl TrimApp {
                     | BackgroundTaskMsg::MotionTrackDone { .. }
                     | BackgroundTaskMsg::BeatDetectDone { .. }
                     | BackgroundTaskMsg::AutoReframeDone { .. }
+                    | BackgroundTaskMsg::WhisperModelDownloadDone { .. }
             );
             if is_cancellable_task {
                 self.bg_tasks.active_count = self.bg_tasks.active_count.saturating_sub(1);
@@ -180,6 +181,9 @@ impl TrimApp {
                         BackgroundTaskMsg::TranscribeDone { .. } => {
                             self.dialogs.transcribe_dialog.is_transcribing = false;
                         }
+                        BackgroundTaskMsg::WhisperModelDownloadDone { .. } => {
+                            self.dialogs.transcribe_dialog.is_downloading_model = false;
+                        }
                         _ => {}
                     }
                     self.status_message = match self.lang() {
@@ -190,6 +194,26 @@ impl TrimApp {
                 }
             }
             match msg {
+                BackgroundTaskMsg::WhisperModelDownloadDone { model_name, result } => {
+                    self.dialogs.transcribe_dialog.is_downloading_model = false;
+                    match result {
+                        Ok(path) => {
+                            self.dialogs.transcribe_dialog.status_message = match self.lang() {
+                                Language::Turkish => format!(
+                                    "✓ '{model_name}' modeli indirildi ({})",
+                                    path.display()
+                                ),
+                                Language::English => format!(
+                                    "✓ Model '{model_name}' downloaded ({})",
+                                    path.display()
+                                ),
+                            };
+                        }
+                        Err(err) => {
+                            self.dialogs.transcribe_dialog.status_message = err;
+                        }
+                    }
+                }
                 BackgroundTaskMsg::AutoReframeDone {
                     track_id,
                     clip_id,
